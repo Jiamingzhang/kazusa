@@ -201,6 +201,21 @@ function PickerTitle({ target }: { target: string }) {
   );
 }
 
+function SetupProgress({ percent }: { percent: number }) {
+  return (
+    <div
+      role="progressbar"
+      aria-label="Setup progress"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(percent)}
+      className="story-progress"
+    >
+      <span style={{ width: `${percent}%` }} />
+    </div>
+  );
+}
+
 export function SetupGuide({ status }: { status: SetupStatus }) {
   const [beat, setBeat] = useState(0);
   const [waitingForHeading, setWaitingForHeading] = useState(false);
@@ -472,15 +487,7 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
 
   if (line)
     return (
-      <SetupFrame
-        story
-        dark
-        headerEnd={
-          <div className="story-progress">
-            <span style={{ width: "6.25%" }} />
-          </div>
-        }
-      >
+      <SetupFrame story dark headerEnd={<SetupProgress percent={6.25} />}>
         <div className="kazusa-splash">
           <iframe
             title="Interactive Kazusa logo"
@@ -539,20 +546,11 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
         )
       }
       headerEnd={
-        <div
-          role="progressbar"
-          aria-label="Setup progress"
-          aria-valuemin={0}
-          aria-valuemax={steps.length}
-          aria-valuenow={building ? steps.length : stepIndex + 1}
-          className="story-progress"
-        >
-          <span
-            style={{
-              width: `${(building ? 1 : (stepIndex + 1) / (steps.length + 1)) * 100}%`,
-            }}
-          />
-        </div>
+        <SetupProgress
+          percent={
+            building ? 100 : ((stepIndex + 1) / (steps.length + 1)) * 100
+          }
+        />
       }
     >
       {revealing && cover ? (

@@ -38,7 +38,11 @@
     ".next-onboarding-preview/types/**/*.ts",
     ".next-onboarding-preview/dev/types/**/*.ts",
     ".next-story-review/types/**/*.ts",
-    ".next-story-review/dev/types/**/*.ts"
+    ".next-story-review/dev/types/**/*.ts",
+    ".next-preview-LJ87bK/types/**/*.ts",
+    ".next-preview-LJ87bK/dev/types/**/*.ts",
+    ".next-preview-progress/types/**/*.ts",
+    ".next-preview-progress/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

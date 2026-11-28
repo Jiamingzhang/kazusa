@@ -1,5 +1,7 @@
 .story-setup {
+  --story-progress-height: 0.5rem;
   min-height: 100dvh;
+  padding-top: var(--story-progress-height);
   color-scheme: light;
   --ui-ink: #14191b;
   --ui-soft: #4e5c62;
@@ -28,14 +30,32 @@
   flex-direction: column;
   gap: 1.5rem;
   width: min(100%, 78rem);
-  min-height: calc(100dvh - 0.5rem);
+  min-height: calc(100dvh - var(--story-progress-height));
   margin-inline: auto;
   padding: clamp(1rem, 4vw, 4rem);
 }
 
 .story-progress {
-  height: 0.5rem;
-  background: #7776;
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 10;
+  height: var(--story-progress-height);
+  background: #343e46;
+  pointer-events: none;
+  view-transition-name: setup-progress;
+}
+
+::view-transition-group(setup-progress) {
+  z-index: 10;
+  animation: none;
+}
+
+::view-transition-old(setup-progress) {
+  display: none;
+}
+
+::view-transition-new(setup-progress) {
+  animation: none;
 }
 
 .story-progress span {
@@ -858,11 +878,6 @@
   aspect-ratio: 390 / 347;
   pointer-events: none;
 }
-.story-setup:has(.kazusa-splash) > .story-progress {
-  position: relative;
-  z-index: 1;
-  pointer-events: none;
-}
 .kazusa-splash .story-intro {
   position: relative;
   flex: none;
@@ -1053,7 +1068,6 @@
   padding-top: max(5rem, 11vh);
 }
 .role-panel .story-title {
-  font-size: clamp(26px, 2.25vw, 32px);
   margin-bottom: 1.5rem;
 }
 .role-panel [role="radiogroup"] {
