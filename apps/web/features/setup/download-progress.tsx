@@ -1,7 +1,6 @@
 "use client";
 
 import type { WorldDownload } from "@/lib/run-script";
-import { ProgressBar } from "@/ui/progress";
 
 /** Roughly how long is left, once enough has come in to tell. */
 function remaining(download: WorldDownload): string | null {
@@ -33,13 +32,26 @@ export function DownloadProgress({
         ? "Unpacking…"
         : [`${percent}%`, remaining(download)].filter(Boolean).join(" · ");
 
+  const loading =
+    download?.stage === "updating" || download?.stage === "checking";
   return (
-    <div role="status" className="pt-1">
-      <ProgressBar
-        label={`Downloading ${title}`}
-        value={indeterminate ? null : percent}
-        statusText={status}
-      />
+    <div className="world-transfer">
+      <div role="status">{loading ? "loading..." : "downloading..."}</div>
+      <div
+        className="world-transfer-track"
+        role="progressbar"
+        aria-label={`Downloading ${title}`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={indeterminate ? undefined : percent}
+        aria-valuetext={status}
+      >
+        <div
+          className="world-transfer-fill"
+          data-pending={indeterminate || undefined}
+          style={{ width: indeterminate ? "19.8%" : percent + "%" }}
+        />
+      </div>
     </div>
   );
 }
