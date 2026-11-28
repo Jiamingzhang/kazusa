@@ -506,6 +506,7 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
               <span
                 className="intro-type"
                 data-text={line.text}
+                data-world-heading={beat === entrance.length - 1 || undefined}
                 aria-hidden="true"
               >
                 <TextType
@@ -588,7 +589,10 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
             className="story-step flex min-h-0 flex-1 flex-col gap-5 outline-none"
           >
             {activeStep === "world" ? (
-              <div className="story-picker flex flex-1 flex-col items-center justify-center gap-4">
+              <div
+                className="story-picker flex flex-1 flex-col items-center justify-center gap-4"
+                data-waiting-for-heading={waitingForHeading || undefined}
+              >
                 <PickerTitle
                   target={
                     (
@@ -610,7 +614,6 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
                   role="group"
                   aria-label="World"
                   className="story-worlds"
-                  data-waiting-for-heading={waitingForHeading || undefined}
                 >
                   {worlds.map((option) => {
                     const artwork =

@@ -608,11 +608,25 @@
 .intro-type > span {
   grid-area: 1/1;
 }
-.story-picker h1 {
+.story-picker h1,
+.story-intro .intro-type[data-world-heading] {
+  width: 60vw;
   view-transition-name: world-heading;
 }
-.story-intro:has(.intro-type[data-text^="Start exploring"]) .intro-type {
-  view-transition-name: world-heading;
+
+::view-transition-old(world-heading) {
+  display: none;
+}
+
+::view-transition-new(world-heading) {
+  animation: none;
+  mix-blend-mode: normal;
+  object-fit: none;
+  object-position: center;
+}
+
+.story-picker[data-waiting-for-heading] :is(.picker-letter, .picker-caret) {
+  animation: none;
 }
 @font-face {
   font-family: "Erode";
@@ -700,10 +714,10 @@
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .story-picker .story-worlds[data-waiting-for-heading] {
+  .story-picker[data-waiting-for-heading] .story-worlds {
     visibility: hidden;
   }
-  .story-picker .story-worlds:not([data-waiting-for-heading]) {
+  .story-picker:not([data-waiting-for-heading]) .story-worlds {
     animation: cards-arrive 1s ease-out both;
   }
   .story-world[data-world="elden-ring"]:is(:hover, :focus-visible)
