@@ -492,7 +492,7 @@ without semantic query vectors.
 3. **Associations:** follow accessible links one hop from seeded and mentioned
    pages. A page linked from several distinct current cues ranks above one
    linked from a single cue. No four-neighbor cutoff or world-specific duty
-   detector. Personal open threads, unanswered peers, recent notes/news and familiarity
+   detector. Open threads, unanswered peers, recent notes/news and familiarity
    supply the remaining signals; weighted reciprocal-rank fusion pins seeds.
 4. **Entity:** merge the world page and the character's page by id. Render the
    world summary at heard-of depth; summary and opening at knows/familiar; add
