@@ -34,7 +34,7 @@ const presets: Readonly<Record<string, readonly Preset[]>> = {
     {
       name: "Ranni’s circle",
       cast: ["ranni", "blaidd", "iji", "seluvis"],
-      roles: ["melina", "alexander", "boc"],
+      roles: ["melina", "alexander"],
     },
     {
       name: "Roundtable Hold",
@@ -62,7 +62,7 @@ export function worldCover(id: string) {
   const covers: Readonly<Record<string, string>> = {
     "blue-archive": "kivotos",
     "elden-ring": "elden-ring",
-    "genshin-impact": "genshin",
+    "genshin-impact": "genshin-indigo",
   };
   return covers[id] ? `/onboarding/${covers[id]}.png` : undefined;
 }

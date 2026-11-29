@@ -32,11 +32,9 @@ export function DownloadProgress({
         ? "Unpacking…"
         : [`${percent}%`, remaining(download)].filter(Boolean).join(" · ");
 
-  const loading =
-    download?.stage === "updating" || download?.stage === "checking";
   return (
     <div className="world-transfer">
-      <div role="status">{loading ? "loading..." : "downloading..."}</div>
+      <div role="status">downloading resource...</div>
       <div
         className="world-transfer-track"
         role="progressbar"

@@ -499,6 +499,33 @@
   background: transparent;
   box-shadow: none;
 }
+/* Fade each screen against navy instead of crossfading the two screens. */
+html:active-view-transition-type(world-loading)::view-transition-group(root) {
+  background: #081521;
+}
+
+html:active-view-transition-type(world-loading)::view-transition-old(root) {
+  animation: world-dissolve-out 360ms ease both;
+  mix-blend-mode: normal;
+}
+
+html:active-view-transition-type(world-loading)::view-transition-new(root) {
+  animation: world-dissolve-in 480ms ease 360ms both;
+  mix-blend-mode: normal;
+}
+
+@keyframes world-dissolve-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes world-dissolve-in {
+  from {
+    opacity: 0;
+  }
+}
+
 .world-wait {
   position: relative;
   flex: 1;
@@ -554,6 +581,38 @@
 .wait-title span {
   width: var(--cell-width, 1em);
   text-align: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wait-title span {
+    animation: world-loading-pulse 3.6s ease-in-out infinite;
+  }
+}
+
+@keyframes world-loading-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.wait-ripple {
+  flex: none;
+  width: calc(3 * var(--cell-width, 1em));
+  height: var(--cell-height, 22px);
+}
+
+.wait-ripple-still {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wait-ripple-motion {
+    display: none;
+  }
+
+  .wait-ripple-still {
+    display: inline;
+  }
 }
 
 @media (max-width: 767px) {
@@ -640,7 +699,7 @@
 }
 .story-world[data-world="blue-archive"] {
   --shade-start: 73 156 219;
-  --shade-end: 76 161 222;
+  --shade-end: 3 122 200;
 }
 .story-world[data-world="elden-ring"] {
   --shade-start: 13 25 21;
@@ -653,7 +712,7 @@
 .card-progress {
   position: absolute;
   inset: auto 0 0;
-  height: 63px;
+  height: 40%;
   border-radius: 0 0 26px 26px;
   background: linear-gradient(
     to bottom,
@@ -668,10 +727,10 @@
 .world-transfer {
   width: 84.19%;
   display: grid;
-  gap: 3px;
+  gap: 6px;
   font:
-    500 10px/12px Erode,
-    serif;
+    500 12px "M PLUS Rounded 1c",
+    sans-serif;
   text-align: center;
   color: white;
 }
@@ -912,11 +971,6 @@
     var(--ui-shadow-dark);
 }
 
-.story-worlds:has(.story-world[aria-pressed="true"])
-  .story-world[aria-pressed="false"] {
-  opacity: 0.2;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .story-world {
     transition:
@@ -936,8 +990,8 @@
 }
 .story-reveal img {
   animation:
-    story-expand 2s ease-in-out both,
-    world-dissolve 1.2s 2.8s ease-in-out forwards;
+    story-expand 1333ms ease-in-out both,
+    world-dissolve 800ms 1867ms ease-in-out forwards;
 }
 @keyframes world-dissolve {
   to {
@@ -1152,11 +1206,41 @@
   object-position: top left;
   filter: drop-shadow(-1.32vw 3.6vh 0 #000);
 }
-.role-illustration[data-character="kei"] {
+.role-illustration[data-character="kei-tendou"] {
   left: 56.94%;
   width: 57.57%;
   height: 76%;
   filter: drop-shadow(-1.94vw 2.83vh 0 #000);
+}
+@media (width > 760px) {
+  .role-illustration[data-character="melina"] {
+    left: 55.8%;
+    width: 49%;
+    height: 88%;
+  }
+
+  .role-illustration:is(
+    [data-character="amber"],
+    [data-character="collei"],
+    [data-character="kaeya"]
+  ) {
+    width: 43%;
+    height: 87%;
+  }
+
+  .role-illustration[data-character="collei"] {
+    top: 24.5%;
+    height: 91%;
+  }
+}
+.role-illustration:is(
+  [data-character="bennett"],
+  [data-character="fischl"],
+  [data-character="collei"]
+) {
+  left: 76%;
+  translate: -50%;
+  object-position: top center;
 }
 .role-portrait > span {
   width: 70%;
@@ -1222,7 +1306,14 @@
     width: 40%;
     height: 51%;
   }
-  .role-illustration[data-character="kei"] {
+  .role-illustration:is(
+    [data-character="bennett"],
+    [data-character="fischl"],
+    [data-character="collei"]
+  ) {
+    left: 86%;
+  }
+  .role-illustration[data-character="kei-tendou"] {
     left: 66%;
     width: 69%;
     height: 51%;
@@ -1358,4 +1449,91 @@
   border: 1px solid var(--ui-primary);
   background: var(--ui-tint);
   box-shadow: none;
+}
+
+.story-world {
+  background: transparent;
+}
+.story-world .world-cover {
+  background: #333c46;
+}
+.story-world[data-world="blue-archive"] {
+  --world-glow: #3daaf2;
+}
+.story-world[data-world="elden-ring"] {
+  --world-glow: #c1844f;
+}
+.story-world[data-world="genshin-impact"] {
+  --world-glow: #667af9;
+}
+.story-world[data-world="starter"] {
+  --world-glow: rgb(99 240 245 / 80%);
+}
+.story-world[data-world="starter"]:is(:hover, :focus-visible) {
+  --world-glow: rgb(99 240 245 / 30%);
+}
+
+.story-world::before {
+  content: "";
+  position: absolute;
+  inset: 10% 6%;
+  border-radius: 73px;
+  z-index: -2;
+  filter: blur(clamp(32px, 7vw, 100px));
+  background: var(--world-glow, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.story-world[data-world-glow]::before {
+  opacity: 1;
+}
+
+.story-worlds:has(.story-world[aria-pressed="true"])
+  .story-world[aria-pressed="false"]:not([data-world-glow])
+  > :is(.world-cover, .world-name) {
+  opacity: 0.2;
+}
+.starter-wave-fallback {
+  container-type: inline-size;
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #081521;
+  color: #e4e1e8;
+  font:
+    500 clamp(10px, 2vw, 24px) Geist,
+    system-ui,
+    sans-serif;
+}
+.starter-wave-glyphs {
+  position: absolute;
+  inset: 0;
+  color: #afafaf;
+  font: 700 6.3px / 7px monospace;
+  letter-spacing: 3.2px;
+  white-space: pre;
+}
+.starter-wave-fallback > span:last-child {
+  position: relative;
+  max-width: 70%;
+  font-size: clamp(10px, 10cqw, 38px);
+  padding: 0 0.25em;
+  background: #081521;
+  overflow-wrap: anywhere;
+}
+.world-cover .shape-waves {
+  background-color: transparent !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .world-cover .shape-waves {
+    visibility: hidden;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .story-world::before,
+  .story-world > :is(.world-cover, .world-name) {
+    transition: opacity 180ms ease;
+  }
 }

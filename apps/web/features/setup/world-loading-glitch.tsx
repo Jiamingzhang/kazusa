@@ -7,7 +7,10 @@ import LetterGlitch, {
 } from "@/components/LetterGlitch";
 import { useEffect, useRef, useState } from "react";
 
-const title = "building your world...";
+import { LoadingRipple } from "./loading-ripple";
+
+const title = "building your world";
+const loaderColumns = 3;
 const gridFont = '"IBM Plex Mono", monospace';
 
 const backgroundColors = ["#ffffff", "#63F0F5"];
@@ -37,7 +40,7 @@ export function WorldLoadingGlitch() {
   }: GlitchGridMetrics) {
     const field = fieldRef.current;
     if (!field) return;
-    const width = (title.length + 2) * cellWidth;
+    const width = (title.length + loaderColumns + 2) * cellWidth;
     const col = Math.round(
       (field.clientWidth / 2 - width / 2 - originX) / cellWidth,
     );
@@ -94,12 +97,17 @@ export function WorldLoadingGlitch() {
           intro={false}
         />
       </div>
-      <h1 className="wait-title" aria-label={title} style={{ fontSize }}>
+      <h1
+        className="wait-title"
+        aria-label={title + "..."}
+        style={{ fontSize }}
+      >
         {Array.from(title, (character, index) => (
           <span key={index} aria-hidden="true">
             {character}
           </span>
         ))}
+        <LoadingRipple className="wait-ripple" />
       </h1>
     </div>
   );

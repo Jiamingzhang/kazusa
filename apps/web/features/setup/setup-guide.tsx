@@ -2,6 +2,7 @@
 
 import { flushSync } from "react-dom";
 import { ExpandWorldCard } from "@/components/ui/skiper-ui/skiper52";
+import ShapeWaves, { WAVE_GLYPHS } from "@/components/ShapeWaves";
 import TextType from "@/components/TextType";
 import { TriangleAlertIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +27,7 @@ import {
 } from "./presets";
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/m-plus-rounded-1c/latin-400.css";
+import "@fontsource/m-plus-rounded-1c/latin-500.css";
 import "@fontsource/m-plus-rounded-1c/latin-700.css";
 import "./story.css";
 import { DownloadProgress } from "./download-progress";
@@ -239,6 +241,30 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
     }
   }, [beat]);
   const line = entrance[beat];
+  const [starterRipple, setStarterRipple] = useState<{
+    x: number;
+    y: number;
+  }>();
+  const rippleStarter = (
+    card: HTMLElement,
+    point?: { clientX: number; clientY: number },
+  ) => {
+    const bounds = card.getBoundingClientRect();
+    setStarterRipple(
+      point && bounds.width && bounds.height
+        ? {
+            x: Math.max(
+              0,
+              Math.min(1, (point.clientX - bounds.left) / bounds.width),
+            ),
+            y: Math.max(
+              0,
+              Math.min(1, (point.clientY - bounds.top) / bounds.height),
+            ),
+          }
+        : { x: 0.5, y: 0.5 },
+    );
+  };
   const [previewWorld, setPreviewWorld] = useState<string | null>(null);
   const worldGrid = useRef<HTMLDivElement>(null);
   const [origin, setOrigin] = useState<DOMRect>();
@@ -451,14 +477,27 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
     revealTimer.current = window.setTimeout(() => {
       setRevealing(false);
       goTo(next.id);
-    }, 4000);
+    }, 2667);
   };
 
   const submit = async () => {
     if (!world || !canStart || submitting) return;
     const typed = provider && !skipKey ? key.trim() : "";
     setError(null);
-    setSubmitting(true);
+    let dissolveFinished: Promise<void> | undefined;
+    if (
+      document.startViewTransition &&
+      !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
+      const dissolve = document.startViewTransition({
+        update: () => flushSync(() => setSubmitting(true)),
+        types: ["world-loading"],
+      });
+      dissolveFinished = dissolve.finished.catch(() => {});
+      await dissolve.updateCallbackDone;
+    } else {
+      setSubmitting(true);
+    }
     const response = await fetch("/setup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -473,6 +512,7 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
           : {}),
       }),
     }).catch(() => null);
+    await dissolveFinished;
     if (response?.ok) setStarting(true);
     else
       setError(
@@ -496,7 +536,6 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
           <div className="splash-logo-slot" aria-hidden="true" />
           <button
             type="button"
-            autoFocus
             className="story-intro story-title"
             aria-label="Advance introduction"
             onClick={advanceIntro}
@@ -616,6 +655,8 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
                   className="story-worlds"
                 >
                   {worlds.map((option) => {
+                    const starter = option.id === "starter";
+                    const expanded = (previewWorld ?? worldId) === option.id;
                     const artwork =
                       option.id === "elden-ring"
                         ? "/onboarding/elden-rest.png"
@@ -628,15 +669,20 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
                           : option.title;
                     return (
                       <ExpandWorldCard
-                        expanded={(previewWorld ?? worldId) === option.id}
+                        expanded={expanded}
+                        data-world-glow={expanded || undefined}
                         onPointerEnter={(event) => {
-                          if (event.pointerType !== "touch")
-                            setPreviewWorld(option.id);
+                          if (event.pointerType === "touch") return;
+                          setPreviewWorld(option.id);
+                          if (starter)
+                            rippleStarter(event.currentTarget, event);
                         }}
                         onPointerLeave={() => setPreviewWorld(null)}
                         onFocus={(event) => {
-                          if (event.currentTarget.matches(":focus-visible"))
+                          if (event.currentTarget.matches(":focus-visible")) {
                             setPreviewWorld(option.id);
+                            if (starter) rippleStarter(event.currentTarget);
+                          }
                         }}
                         onBlur={() => setPreviewWorld(null)}
                         key={option.id}
@@ -645,10 +691,64 @@ export function SetupGuide({ status }: { status: SetupStatus }) {
                         data-world={option.id}
                         aria-label={label}
                         aria-pressed={option.id === worldId}
-                        onClick={() => chooseWorld(option.id)}
+                        onClick={(event) => {
+                          if (starter)
+                            rippleStarter(
+                              event.currentTarget,
+                              event.detail ? event : undefined,
+                            );
+                          chooseWorld(option.id);
+                        }}
                       >
                         <div className="world-cover">
-                          {artwork ? <img src={artwork} alt="" /> : null}
+                          {starter ? (
+                            <>
+                              <div
+                                className="starter-wave-fallback"
+                                aria-hidden="true"
+                              >
+                                <span className="starter-wave-glyphs">
+                                  {WAVE_GLYPHS.repeat(16)
+                                    .concat("\n")
+                                    .repeat(54)}
+                                </span>
+                                <span>[new]</span>
+                              </div>
+                              <ShapeWaves
+                                text=" [new]"
+                                fontFamily={
+                                  'Geist, "Geist Sans", system-ui, sans-serif'
+                                }
+                                fontWeight={500}
+                                textSize={0.6}
+                                textWidth={0.7}
+                                shapes="glyphs"
+                                cellSize={7}
+                                dotSize={0.68}
+                                color="#afafaf"
+                                hoverColor="#63f0f5"
+                                backgroundColor="#081521"
+                                speed={0.5}
+                                scale={2.05}
+                                contrast={1}
+                                brightness={0.4}
+                                flow={0}
+                                direction={0}
+                                fade={0}
+                                interactive
+                                splashRadius={40}
+                                splashStrength={0.45}
+                                glow={0.35}
+                                intro={false}
+                                introDuration={1.4}
+                                paused={previewWorld !== option.id}
+                                ripple={starterRipple}
+                                onError={undefined}
+                              />
+                            </>
+                          ) : artwork ? (
+                            <img src={artwork} alt="" />
+                          ) : null}
                         </div>
                         {downloading && option.id === worldId ? (
                           <div className="card-progress">

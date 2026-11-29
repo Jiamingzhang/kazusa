@@ -281,6 +281,20 @@ export function StartingGroups({
   );
 }
 
+const roleArtwork: Readonly<Partial<Record<string, string>>> = {
+  "airi-kurimura": "airi.png",
+  "kei-tendou": "kei.png",
+  "minori-yasumori": "minori.png",
+  alexander: "alexander.webp",
+  amber: "amber.webp",
+  bennett: "bennett.webp",
+  blaidd: "blaidd.avif",
+  collei: "collei.webp",
+  fischl: "fischl.webp",
+  kaeya: "kaeya.webp",
+  melina: "melina.webp",
+};
+
 export function StoryRoles({
   group,
   value,
@@ -318,14 +332,7 @@ export function StoryRoles({
         </RadioList>
         <div className="role-artboard">
           {group.roles.map((role) => {
-            const art =
-              role.id === "airi-kurimura"
-                ? "airi"
-                : role.id === "kei-tendou"
-                  ? "kei"
-                  : role.id === "minori-yasumori"
-                    ? "minori"
-                    : undefined;
+            const art = roleArtwork[role.id];
             const affiliation = role.groups?.[0]?.replace(/[_-]/g, " ");
             return (
               <div
@@ -336,9 +343,9 @@ export function StoryRoles({
               >
                 {art ? (
                   <img
-                    data-character={art}
+                    data-character={role.id}
                     className="role-illustration"
-                    src={`/onboarding/${art}.png`}
+                    src={`/onboarding/${art}`}
                     alt=""
                   />
                 ) : (
