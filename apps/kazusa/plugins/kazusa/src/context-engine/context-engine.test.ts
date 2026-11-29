@@ -4,7 +4,7 @@ import type { SessionCatalogTranscriptItem } from "openclaw/plugin-sdk/session-c
 import { describe, expect, it, vi } from "vitest";
 import { CONTEXT_ENGINE_CONFIG } from "./config.ts";
 import {
-  assembleContext,
+  prepareContext,
   ledgerCutoff,
   renderLedgerRecords,
   type ContextEngine,
@@ -65,14 +65,16 @@ const testSkillLoader: SkillLoader = {
   getCandidateRoots: vi.fn(() => [sharedDir("skills")]),
 };
 
-function assemble(
-  overrides: Partial<Parameters<typeof assembleContext>[0]> & {
+async function assemble(
+  overrides: Partial<Parameters<typeof prepareContext>[0]> & {
     messages?: Message[];
     tokenBudget?: number;
     prompt?: string;
+    contextWindow?: number;
+    recordsFrom?: number;
   } = {},
-): ReturnType<typeof assembleContext> {
-  return assembleContext({
+) {
+  const params = {
     agentId: "alice",
     run: {
       sessionId: "brain",
@@ -86,7 +88,12 @@ function assemble(
     config: CONTEXT_ENGINE_CONFIG.parse({}),
     skillLoader: testSkillLoader,
     ...overrides,
-  });
+  };
+  return (await prepareContext(params))(
+    params.run,
+    overrides.contextWindow,
+    overrides.recordsFrom,
+  );
 }
 
 const assistantBase = {
@@ -822,5 +829,54 @@ describe("Context assembly", () => {
       "Skill content for my-conventions",
     );
     expect(guidanceOf(result)).toContain("Skill content for my-lifecycle");
+  });
+});
+
+describe("roleplay-owned character context", () => {
+  it("keeps the card in the system prompt and puts mutable memory ahead of existing context", async () => {
+    const authored =
+      "---\nname: Alice\ncustom: keep\n---\n# Alice\nKnown by: alice\nA full biography with [[club]].\n## User section\nAll the user wrote.";
+    const context = {
+      whereabouts: "Music Room `room_music`",
+      feelings: "energy: fine",
+      onYourMind: "Mira offered to help.",
+      inCompany: true,
+      sessionsContext: {
+        "agent:alice:chat:direct:bob": [incoming("Hello Alice", "bob")],
+      },
+    };
+    const owned = {
+      ...context,
+      characterPage: authored,
+      pageName: (id: string) => (id === "club" ? "Music Club" : undefined),
+      skillLoader: {
+        ...testSkillLoader,
+        loadSkill: async (name: string) =>
+          name === "roleplay-conventions"
+            ? "Use your own voice."
+            : "Stay in character.",
+      },
+    };
+    const result = await assemble({
+      ...owned,
+      authoredMemory: "My [[club]] plans.",
+    });
+    expect(result.systemPrompt).toBe(
+      `Use your own voice.\n\n${authored.replace("[[club]]", "Music Club")}`,
+    );
+    expect(result.systemPromptAddition).toBeUndefined();
+    expect(result.messages[0]).toMatchObject({
+      role: "user",
+      content: "Your lasting memories and plans\n\nMy Music Club plans.",
+    });
+    expect(result.messages.slice(1)).toEqual(
+      (await assemble(context)).messages,
+    );
+
+    const changed = await assemble({ ...owned, authoredMemory: "New plans." });
+    expect(changed.systemPrompt).toBe(result.systemPrompt);
+    expect(changed.messages[0]).toMatchObject({
+      content: "Your lasting memories and plans\n\nNew plans.",
+    });
   });
 });

@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import {
   readSessionTranscriptCatalogPage,
@@ -6,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cachedStore, resetStateCaches } from "../state.ts";
-import { resetLedgerReads } from "../ledger-reads.ts";
+import { ledgerChanged, resetLedgerReads } from "../ledger-reads.ts";
 import type { ActiveTask } from "../taskman/types.ts";
 import { Clock } from "../clock/clock.ts";
 import { registerContextEngine } from "./register.ts";
@@ -43,6 +45,7 @@ async function setup(
   activeTask?: ActiveTask,
   workspace = "/test/workspace",
   deps: Partial<Parameters<typeof registerContextEngine>[1]> = {},
+  systemAgent?: string,
 ) {
   const lookupTask = vi.fn(async () => activeTask);
   // Every store but tasks, by namespace.
@@ -60,6 +63,7 @@ async function setup(
   };
   const register = vi.fn<OpenClawPluginApi["registerContextEngine"]>();
   const on = vi.fn();
+  const warn = vi.fn();
   const readHistory = vi.mocked(readSessionTranscriptCatalogPage);
   readHistory.mockReset();
   readHistory.mockImplementation(async ({ sessionKey }) => ({
@@ -86,9 +90,15 @@ async function setup(
   // The assertion is confined to tests; production uses the actual SDK types.
   const api = {
     id: "kazusa",
-    config: {},
-    pluginConfig: { contextEngine },
+    config: systemAgent
+      ? { agents: { defaults: { systemAgent: { agentId: systemAgent } } } }
+      : {},
+    pluginConfig: {
+      contextEngine,
+      memory: { wikiDir: path.join(workspace, "world-wiki") },
+    },
     registerContextEngine: register,
+    logger: { warn },
     on,
     runtime: {
       state: {
@@ -126,6 +136,7 @@ async function setup(
   const engine = await register.mock.calls[0][1]({});
   return {
     engine,
+    clock,
     service,
     register,
     readHistory,
@@ -134,10 +145,30 @@ async function setup(
     lookupTask,
     stores,
     sessionEntry,
+    warn,
   };
 }
 
 describe("Native context-engine registration", () => {
+  it("selects owned composition only for card-backed world brains", async () => {
+    const workspace = await fs.mkdtemp(path.join(tmpdir(), "kazusa-policy-"));
+    workspaces.push(workspace);
+    const cards = path.join(workspace, "world-wiki", "characters");
+    await fs.mkdir(cards, { recursive: true });
+    await fs.writeFile(path.join(cards, "alice.md"), "# Alice");
+    await fs.writeFile(path.join(cards, "admin.md"), "# Admin");
+    const { engine } = await setup({}, undefined, workspace, {}, "admin");
+    const policy = (sessionKey: string) =>
+      engine.getSystemPromptPolicy?.({ sessionId: "brain", sessionKey });
+
+    expect(policy("agent:alice:brain")).toEqual({
+      mode: "owned",
+      suppressWallClock: true,
+    });
+    expect(policy("agent:bob:brain")).toEqual({ suppressWallClock: true });
+    expect(policy("agent:admin:brain")).toEqual({ suppressWallClock: true });
+    expect(policy("agent:alice:chat:direct:bob")).toBeUndefined();
+  });
   it.each(["preflight_required", "manual", "context_overflow"])(
     "owns context management and skips %s compaction without accessing ledgers",
     async (forceReason) => {
@@ -188,7 +219,7 @@ describe("Native context-engine registration", () => {
       }),
       // How much comes to mind is the character's context settings'; who is
       // here is in With you, so not in People you know.
-      { maxTokens: 800, rosterLimit: 20, exclude: ["bob", "club_room"] },
+      { maxTokens: 8000, rosterLimit: 20, exclude: ["bob", "club_room"] },
     );
     expect(JSON.stringify(result.messages.at(-1))).toContain(
       "Likes mint chocolate.",
@@ -590,7 +621,7 @@ describe("A turn's builds", () => {
     }));
   const pastTurns = vi.mocked(readVisibleSessionTranscriptMessageEntries);
 
-  it("reads memory, past turns and settings once a turn, and the rest every build", async () => {
+  it("reads the snapshot once per run and keeps the model window across runs", async () => {
     let run = "run-1";
     const memory = recollect();
     const { engine, lookupTask, readHistory, sessionEntry } = await setup(
@@ -606,10 +637,8 @@ describe("A turn's builds", () => {
     expect(memory).toHaveBeenCalledTimes(1);
     expect(pastTurns).toHaveBeenCalledTimes(1);
     expect(sessionEntry).toHaveBeenCalledTimes(1);
-    // What a tool call can change is read for every build: the task from
-    // memory once loaded, since Taskman writes it through the same cache.
     expect(lookupTask).toHaveBeenCalledTimes(1);
-    expect(readHistory.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(readHistory).toHaveBeenCalledTimes(3);
     expect(second).toEqual(first);
 
     // A new turn searches memory and reads past turns again; the model's
@@ -625,42 +654,207 @@ describe("A turn's builds", () => {
     expect(sessionEntry).toHaveBeenCalledTimes(2);
   });
 
-  it("gives a later build what a fresh build would, for its own budget", async () => {
+  it("pins before the deferred run starts, ignores a late owner change, and refreshes next run", async () => {
+    let run: string | undefined;
+    const { engine, readHistory } = await setup(
+      {},
+      undefined,
+      "/test/workspace",
+      { memory: recollect(), runOf: () => run },
+    );
+    readHistory.mockResolvedValue({ items: [] });
+    await engine.assemble({ ...brain(), runId: "host-run-1" });
+    readHistory.mockResolvedValue({
+      items: [
+        {
+          type: "agentMessage",
+          timestamp: new Date(SIM_TIME).toISOString(),
+          text: "CURRENT_SEND_ALREADY_CONFIRMED_IN_TOOL_CHAIN",
+        },
+      ],
+    });
+    ledgerChanged("alice", "agent:alice:chat:direct:bob");
+    run = "late-owner";
+    expect(
+      JSON.stringify(
+        (await engine.assemble({ ...brain(), runId: "host-run-1" })).messages,
+      ),
+    ).not.toContain("CURRENT_SEND_ALREADY_CONFIRMED_IN_TOOL_CHAIN");
+    // NakedClaw 0.2.3 supplies runId on the initial call. Its tool-result
+    // continuation leaves it out, so use the executing session's ID instead.
+    run = "host-run-1";
+    expect(
+      JSON.stringify((await engine.assemble(brain())).messages),
+    ).not.toContain("CURRENT_SEND_ALREADY_CONFIRMED_IN_TOOL_CHAIN");
+    expect(
+      JSON.stringify(
+        (await engine.assemble({ ...brain(), runId: "host-run-2" })).messages,
+      ),
+    ).toContain("CURRENT_SEND_ALREADY_CONFIRMED_IN_TOOL_CHAIN");
+  });
+
+  it("freezes authored text, state and guidance until the next run", async () => {
+    const workspace = await fs.mkdtemp(path.join(tmpdir(), "kazusa-snapshot-"));
+    workspaces.push(workspace);
+    const card = path.join(workspace, "world-wiki", "characters", "alice.md");
+    const memoryFile = path.join(workspace, "MEMORY.md");
+    await fs.mkdir(path.dirname(card), { recursive: true });
+    await fs.writeFile(card, "# Alice\nOriginal character card.");
+    await fs.writeFile(memoryFile, "Original plans.");
+
+    let run = "run-1";
+    let changed = false;
+    const memory = recollect();
+    const feelings = vi.fn(async () => (changed ? "Rested" : "Tired"));
+    const states = vi.fn(async () => (changed ? "New outfit" : "Old outfit"));
+    const whereabouts = vi.fn(async () => (changed ? "Library" : "At home"));
+    const { engine, clock } = await setup({}, undefined, workspace, {
+      runOf: () => run,
+      memory,
+      feelings,
+      states,
+      whereabouts,
+      inCompany: async () => changed,
+    });
+    const first = await engine.assemble(brain());
+    expect(first.systemPrompt).toContain("Original character card.");
+    expect(JSON.stringify(first.messages)).toContain("Original plans.");
+    expect(JSON.stringify(first.messages)).toContain("# Kazusa Task Lifecycle");
+
+    await fs.writeFile(card, "# Alice\nRevised character card.");
+    await fs.writeFile(memoryFile, "Revised plans.");
+    changed = true;
+    await clock.advance(5);
     const task: ActiveTask = {
       id: "alice:task-1",
       type: "studying",
       description: "Reading",
-      startedAt: "2026-10-23T07:30:00.000Z",
+      startedAt: "2026-10-23T08:00:00.000Z",
       endAt: "2026-10-23T09:00:00.000Z",
-      duration: 90,
+      duration: 60,
     };
-    let current: ActiveTask | undefined = undefined;
-    const reused = await setup({}, undefined, "/test/workspace", {
-      memory: recollect(),
-      runOf: () => "run-1",
-    });
-    reused.lookupTask.mockImplementation(async () => current);
-    await reused.engine.assemble({ ...brain(), tokenBudget: 995_000 });
-    // A tool call starts an activity, through Taskman's store; the next build
-    // has less room.
-    current = task;
     await cachedStore<ActiveTask>("tasks", {
-      lookup: async () => current,
+      lookup: async () => task,
       register: async () => {},
       entries: async () => [],
     }).register("alice", task);
-    const later = await reused.engine.assemble({
-      ...brain(),
-      tokenBudget: 990_000,
-    });
-    const fresh = await setup({}, task, "/test/workspace", {
-      memory: recollect(),
-    });
-    expect(later).toEqual(
-      await fresh.engine.assemble({ ...brain(), tokenBudget: 990_000 }),
-    );
-    expect(JSON.stringify(later.messages)).toContain("Reading");
+
+    expect(await engine.assemble(brain("Later stimulus"))).toEqual(first);
+    expect(memory).toHaveBeenCalledTimes(1);
+    expect(feelings).toHaveBeenCalledTimes(1);
+    expect(states).toHaveBeenCalledTimes(1);
+    expect(whereabouts).toHaveBeenCalledTimes(1);
+
+    run = "run-2";
+    const next = await engine.assemble(brain());
+    expect(next.systemPrompt).toContain("Revised character card.");
+    const context = JSON.stringify(next.messages);
+    for (const text of [
+      "Revised plans.",
+      "Reading",
+      "08:05",
+      "Rested",
+      "New outfit",
+      "Library",
+      "# Kazusa Task Interrupt",
+      "# Kazusa In Person",
+    ])
+      expect(context).toContain(text);
   });
+
+  it("repacks frozen ledger history for a smaller continuation budget", async () => {
+    const { engine, readHistory } = await setup(
+      { maxContextTokens: "unlimited" },
+      undefined,
+      "/test/workspace",
+      { runOf: () => "run-1" },
+    );
+    readHistory.mockImplementation(async ({ sessionKey }) => ({
+      items:
+        sessionKey === "agent:alice:chat:direct:bob"
+          ? [
+              {
+                type: "userMessage",
+                timestamp: new Date(SIM_TIME - 120_000).toISOString(),
+                text: `Older history ${"some older conversation ".repeat(120)}`,
+              },
+              {
+                type: "userMessage",
+                timestamp: new Date(SIM_TIME - 60_000).toISOString(),
+                text: "Newest history.",
+              },
+            ]
+          : [],
+    }));
+    const first = await engine.assemble(brain());
+    expect(JSON.stringify(first.messages)).toContain("Older history");
+    const continuation = await engine.assemble({
+      ...brain(),
+      tokenBudget: first.estimatedTokens - 100,
+    });
+    expect(JSON.stringify(continuation.messages)).not.toContain(
+      "Older history",
+    );
+    expect(JSON.stringify(continuation.messages)).toContain("Newest history.");
+    expect(readHistory).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["saved", "write failed"])(
+    "keeps the opening ledger start when its records fit the continuation (%s)",
+    async (write) => {
+      const { engine, readHistory, stores, warn } = await setup({
+        maxContextTokens: "unlimited",
+      });
+      readHistory.mockResolvedValue({ items: [] });
+      const baseline = await engine.assemble({ ...brain(), runId: "baseline" });
+      const sessionKey = "agent:alice:chat:direct:bob";
+      const previousStart = SIM_TIME - 180_000;
+      const records = stores.get("records");
+      if (!records) throw new Error("No ledger cursor store");
+      records.set("alice", { from: previousStart });
+      if (write === "write failed") {
+        vi.spyOn(records, "set").mockImplementationOnce(() => {
+          throw new Error("cursor save failed");
+        });
+      }
+      readHistory.mockImplementation(async (request) => ({
+        items:
+          request.sessionKey === sessionKey
+            ? [
+                `Oldest record ${"a long message ".repeat(105)}`,
+                `Middle record ${"some recent conversation ".repeat(32)}`,
+                `Newest record ${"some recent conversation ".repeat(32)}`,
+              ].map((text, index) => ({
+                type: "userMessage",
+                timestamp: new Date(
+                  previousStart + index * 60_000,
+                ).toISOString(),
+                text,
+              }))
+            : [],
+      }));
+      ledgerChanged("alice", sessionKey);
+      const opening = await engine.assemble({
+        ...brain(),
+        runId: "opening",
+        tokenBudget: baseline.estimatedTokens + 740,
+      });
+      expect(JSON.stringify(opening.messages)).toContain("Middle record");
+      expect(JSON.stringify(opening.messages)).not.toContain("Oldest record");
+      const continuation = await engine.assemble({
+        ...brain(),
+        runId: "opening",
+        tokenBudget: opening.estimatedTokens + 8,
+      });
+      expect(continuation).toEqual(opening);
+      if (write === "write failed") {
+        expect(records.get("alice")).toEqual({ from: previousStart });
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("cursor save failed"),
+        );
+      }
+    },
+  );
 
   it("builds fully every time when no turn is under way", async () => {
     const memory = recollect();

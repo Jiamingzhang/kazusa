@@ -10,6 +10,58 @@ Implemented in `plugins/kazusa/src/context-engine/`, registered through native
 `plugins.slots.contextEngine: "kazusa"`. It assembles context; it does not route
 stimuli or own brain admission. See [Perception](perception.md).
 
+## Roleplay-first world brains (current)
+
+See the [chat context migration checklist](chat-context-migration.md) for the
+planned replacement of broad verbatim chat history.
+
+World-character brain turns with a wiki card return a complete
+`AssembleResult.systemPrompt`. NakedClaw advertises `owned-system-prompt` and
+preserves it at the native model boundary: no host system boilerplate, late
+model identity, generic inbound metadata or automatic timezone stamps. The old
+`host-prompt.ts` regex handler is removed. The per-run prompt policy keeps native
+composition and fallback for system-agent and cardless brain turns, with the
+host clock suppressed for both. Card-backed characters require owned assembly.
+The host leaves space for the replacement system text, and Kazusa charges it
+once when packing the prompt.
+
+The system text contains the stable `roleplay-conventions` skill and the full
+authored character wiki page. The first context message contains the full
+authored `MEMORY.md`, including its dated plans. Only wiki-link markup is
+replaced with resolved page names. Frontmatter, private sections, and custom
+authored text stay in place. Character/world skill overrides still take
+precedence over base defaults.
+
+After `MEMORY.md`, assembly keeps the existing order: bounded historical
+ledgers, state-selected task and in-person guidance, past-tool summaries,
+transcript summaries, and the live situation before the current stimulus and
+native assistant/tool-result exchange. Idle, deadline, chat, sighting, sleep
+review, look-back, and steer inputs remain native brain-channel deliveries.
+The channel allows `NO_REPLY`. Human CLI requests follow their own reply policy.
+
+Kazusa freezes the whole scene at the first assembly of a run. This includes
+the card, `MEMORY.md`, simulation time, activity, location, presence, desires,
+states, inbox, recall, historical ledgers, and the selected skill text. The
+opening context remains a record of what the character saw when the turn began.
+Current actions and new stimuli arrive through native tool receipts and adopted
+steers. A new run reads the resulting world state. A smaller continuation
+budget may trim older records and past-tool summaries from the frozen source.
+Each continuation keeps the most recent ledger start while those records fit.
+
+NakedClaw supplies `assemble.runId` at turn start and omits it on the
+tool-result continuation path. That later assembly uses the ID of the run
+executing in the brain session, recorded by `model_call_started`. A steer can
+register a separate delivery ID while it waits for the host to adopt it into
+that same running turn. Picking the latest registered delivery would mistake
+the waiting steer for a new run and reread history. Preferring the executing
+run preserves its snapshot through the tool loop and any adopted steer.
+
+World brains use the original native tool surface and addresses. `talk` manages
+in-person huddles. `send_message` delivers spoken lines and phone texts. The
+isolated synthetic Gateway check is `scripts/testing/roleplay/native-smoke.mjs`.
+
+The sections below also describe the shared assembly and the admin prompt path.
+
 ## Memory layers and session convention
 
 | Purpose                                      | Session key                           |
@@ -44,11 +96,10 @@ claiming hook after their producer has persisted the chat. OpenClaw 2026.10.5
 ignores `session.mainKey`, so it cannot rename the default `main` session into
 `brain`.
 
-- `MEMORY.md` and who they are: native workspace bootstrap. For a world
-  character an `agent:bootstrap` hook (`characters/card.ts`) puts their World
-  Wiki page, whole, where `IDENTITY.md` goes and drops `SOUL.md`; workspace
-  `IDENTITY.md`/`SOUL.md` are not read. Do not inject them twice. `MEMORY.md` is
-  curated long-term memory.
+- A world-character brain reads identity from its World Wiki card and puts
+  curated long-term `MEMORY.md` at the start of turn context. On the native
+  bootstrap path, `characters/card.ts` supplies the World Wiki card in place
+  of `IDENTITY.md` and drops `SOUL.md` for world characters.
 - `memory/`: tool-recalled archive, not another eagerly loaded context stream.
   Native `/new` and `/reset` may load daily notes; we do not override that.
   Shared recall configuration lives under `memory.search`.
@@ -194,16 +245,16 @@ section explains what fills it and what the settings in **Settings → Context**
 
 In order, from what never changes to what changes every turn:
 
-1. **Who they are**: their World Wiki page and `MEMORY.md`, the skills they can
-   read, and Kazusa's conventions. The same on every turn.
-2. **What happened lately**: their records of the last while (everything they
+1. **Who they are**: their World Wiki page and stable roleplay conventions.
+2. **What they carry forward**: full authored `MEMORY.md` and dated plans.
+3. **What happened lately**: their records of the last while (everything they
    did, saw, said and were told), oldest first. New records join at the end.
-3. **How to act now**: the guidance for this moment (choosing an activity, or
+4. **How to act now**: the guidance for this moment (choosing an activity, or
    being interrupted in one; being with someone in person).
-4. **Their recent tool calls**, so they don't repeat a mistake.
-5. **The situation**: the time, their activity, where they are, what comes to
+5. **Their recent tool calls**, so they don't repeat a mistake.
+6. **The situation**: the time, their activity, where they are, what comes to
    mind, how they feel, and who is waiting for a reply.
-6. **What just happened**, the reason they're thinking now.
+7. **What just happened**, the reason they're thinking now.
 
 The order matters for cost. Model providers keep the start of a request they
 have just seen and charge much less to read it again, but only up to the first
@@ -269,7 +320,7 @@ at full price by about two thirds.
 
 Brought up from their wiki and surroundings each turn, by what is going on:
 
-- **Wiki memories** (default 800 tokens): how much of what they know about the
+- **Wiki memories** (default 8000 tokens): how much of what they know about the
   people, places and things in the moment comes to mind (the "On your mind" part
   of a turn), from their own wiki and what the World Wiki says they would know.
   The people and places lists below are counted on their own.
@@ -308,8 +359,8 @@ settings fall back to: under `plugins.entries.kazusa.config`, `contextEngine`
 
 ## State-selected skill resolution (SkillLoader)
 
-The context engine always loads `context-conventions` and selects one task skill
-from authoritative current-task state: missing/overdue means `task-lifecycle`;
+The admin and cardless paths load `context-conventions`. All paths select one
+task skill from authoritative current-task state: missing/overdue means `task-lifecycle`;
 ongoing means `task-interrupt`. Selection does not depend on whether the host
 supplies `run.prompt`, and incoming chat content never chooses system
 instructions. Skills are full injected bodies, not a hint to read a file.
@@ -515,23 +566,23 @@ source ledgers.
 
 ### A turn's builds
 
-OpenClaw calls `assemble()` before every model call of a turn: once before the
-prompt, then from its tool loop each time the turn's messages grow. A turn of
-three model calls builds four times. Kazusa's turns run as deferred turns, so
-the loop never calls `ingest`, and `assemble` always receives the history from
-before the turn; only the token budget shrinks as the turn's own messages grow.
+OpenClaw assembles before submitting the stimulus and can assemble again when
+the tool exchange grows. For Kazusa's admitted turns it appends the pending
+stimulus, tool calls, tool results, and adopted steers after the assembled
+context. Kazusa keeps one prepared snapshot per character and reuses it when
+the run ID matches. The model window is cached separately per character and
+model. Continuations pack the snapshot against their own remaining budget.
 
-So a turn reads once what can't change within it, and every later build reuses
-it (`TurnInputs` in `register.ts`, keyed by character and `currentBrainRun`):
-the context settings, the memory search for this prompt (one embedding a turn),
-and past turns for the tool-call note. The model's window is remembered per
-character and model, across turns. What a tool call can change is read again for
-every build, since each costs tens of milliseconds: the ledgers, the current
-task, presence, company, chats awaiting a reply, feelings and where you are.
-Assembly itself runs afresh each time, for that call's exact budget. Measured on
-2026-11-10 with 16 characters thinking: a build was 3.4 s, two or more a turn;
-the window alone waited 1.9 s in OpenClaw's transcript worker. Recent contexts
-record a situation only when it differs from the turn's last one.
+Task and in-person guidance are selected once. A missing or due activity picks
+`task-lifecycle`, an ongoing activity picks `task-interrupt`, and company adds
+`in-person`. A task started or delayed by a tool, a deadline passing, or someone
+arriving or leaving can change the choice on the next run. Within this run,
+tool results and new stimuli carry those developments.
+
+If a future evaluation shows that a steer needs extra context, send the relevant
+changed items as a delta with the steer bundle. Keep the original snapshot in
+place so the model can tell which facts came from the opening scene and which
+arrived later.
 
 ## Skill expansion and future scope
 

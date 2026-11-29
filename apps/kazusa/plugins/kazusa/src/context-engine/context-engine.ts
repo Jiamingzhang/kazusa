@@ -1,3 +1,4 @@
+import { renderAuthoredPage } from "../characters/render.ts";
 import { estimateTokens } from "openclaw/plugin-sdk/agent-core";
 import { buildMemorySystemPromptAddition } from "openclaw/plugin-sdk/core";
 import type { SessionCatalogTranscriptItem } from "openclaw/plugin-sdk/session-catalog";
@@ -19,6 +20,15 @@ import {
   formatEnvelopeRecord,
 } from "./format.ts";
 type Message = Parameters<ContextEngine["assemble"]>[0]["messages"][number];
+
+type AssemblyRequest = Parameters<ContextEngine["assemble"]>[0];
+type PreparedContext = (
+  request: AssemblyRequest,
+  contextWindow?: number,
+  recordsFrom?: number,
+) => Awaited<ReturnType<ContextEngine["assemble"]>> & {
+  readonly recordsFrom?: number;
+};
 
 /**
  * What of the brain transcript the model sees: only the turn under way. Past
@@ -44,12 +54,15 @@ function brainHistory(
  * turns. Transport markers and message content never select system
  * instructions.
  */
-export async function assembleContext(params: {
+export async function prepareContext(params: {
   /**
    * Host-supplied execution history and current stimulus; called only for brain
    * runs.
    */
   readonly run: Parameters<ContextEngine["assemble"]>[0];
+  readonly characterPage?: string;
+  readonly authoredMemory?: string;
+  readonly pageName?: (id: string) => string | undefined;
   readonly agentId: string;
   readonly workspaceDir?: string;
   readonly sessionsContext: Readonly<
@@ -89,45 +102,36 @@ export async function assembleContext(params: {
   readonly brainTurns?: readonly BrainTurn[];
   /** The brain run under way, left out of them. */
   readonly runId?: string;
-  /** Where last turn's records started (`recordsFrom`), to keep it cached. */
-  readonly recordsFrom?: number;
-  /**
-   * The model's own window, which `run.tokenBudget` is reckoned from; the
-   * world's `maxContextTokens` takes the difference off it.
-   */
-  readonly contextWindow?: number;
-}): Promise<
-  Awaited<ReturnType<ContextEngine["assemble"]>> & {
-    /** Where these records start, for the next turn. */
-    readonly recordsFrom?: number;
-  }
-> {
+}): Promise<PreparedContext> {
   const { config, run, skillLoader } = params;
   const resolutionContext = {
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
   };
-  // The host leaves the model's whole window, less its own prompt and reply;
-  // the world allows less. Without the window, the maximum alone applies.
-  // `"unlimited"` leaves the host's budget: the model's whole window.
-  const hostBudget = run.tokenBudget ?? Number.POSITIVE_INFINITY;
-  const maximum = config.maxContextTokens;
-  const budget = Math.max(
-    0,
-    maximum === "unlimited"
-      ? hostBudget
-      : params.contextWindow === undefined
-        ? Math.min(hostBudget, maximum)
-        : hostBudget - Math.max(0, params.contextWindow - maximum),
-  );
   const conventionsSkill = config.skills.conventions;
   const lifecycleSkill = config.skills.lifecycle;
   const interruptSkill = config.skills.interrupt;
 
+  const ownsSystemPrompt = params.characterPage !== undefined;
   const baseConventions = await skillLoader.loadSkill(
-    conventionsSkill,
+    ownsSystemPrompt ? config.skills.roleplay : conventionsSkill,
     resolutionContext,
   );
+  const nameOf = params.pageName ?? (() => undefined);
+  const systemPrompt =
+    params.characterPage === undefined
+      ? undefined
+      : [baseConventions, renderAuthoredPage(params.characterPage, nameOf)]
+          .filter(Boolean)
+          .join("\n\n");
+  const memory: Message | undefined =
+    ownsSystemPrompt && params.authoredMemory
+      ? {
+          role: "user",
+          content: `Your lasting memories and plans\n\n${renderAuthoredPage(params.authoredMemory, nameOf)}`,
+          timestamp: params.simTime,
+        }
+      : undefined;
   const task = params.activeTask;
   const needsActivity = !task || Date.parse(task.endAt) <= params.simTime;
   const behavior = await skillLoader.loadSkill(
@@ -138,25 +142,52 @@ export async function assembleContext(params: {
     ? await skillLoader.loadSkill(config.skills.inPerson, resolutionContext)
     : undefined;
   const text = createSkillText(skillLoader);
+  const templates = new Map(
+    [
+      "tool-history",
+      "tool-call",
+      "tool-ok",
+      "tool-error",
+      "tool-no-result",
+      "records",
+      "records-day",
+      "records-chat",
+      "record",
+      "record-same-minute",
+      "record-seen",
+      "record-you",
+      "record-unknown",
+    ].map((section) => [
+      section,
+      text.maybe(`kazusa-deliveries#${section}`, {}, resolutionContext),
+    ]),
+  );
   const deliveries = (
     section: string,
-    values?: Readonly<Record<string, string | number>>,
-  ): string => text(`kazusa-deliveries#${section}`, values, resolutionContext);
+    values: Readonly<Record<string, string>> = {},
+  ): string => {
+    const template = templates.get(section);
+    if (template === undefined)
+      throw new Error(`No skill has the section kazusa-deliveries#${section}`);
+    return fill(template, values).trim();
+  };
 
   // Only what is the same every turn, so the provider reuses the whole system
   // prompt and the records after it. The clock lives in the situation message,
   // never here.
-  const systemPromptAddition = [
-    baseConventions,
-    buildMemorySystemPromptAddition({
-      availableTools: run.availableTools ?? new Set(),
-      citationsMode: run.citationsMode,
-      agentId: params.agentId,
-      agentSessionKey: run.sessionKey,
-    }),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  const systemPromptAddition = ownsSystemPrompt
+    ? undefined
+    : [
+        baseConventions,
+        buildMemorySystemPromptAddition({
+          availableTools: run.availableTools ?? new Set(),
+          citationsMode: run.citationsMode,
+          agentId: params.agentId,
+          agentSessionKey: run.sessionKey,
+        }),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
   // The skills chosen by state change between turns, so they come after the
   // records, which grow every turn and are never reused past their end anyway.
   const guidance: Message = {
@@ -166,15 +197,13 @@ export async function assembleContext(params: {
   };
   const systemPromptTokens = estimateTokens({
     role: "user",
-    content: systemPromptAddition,
+    content: systemPrompt ?? systemPromptAddition ?? "",
     timestamp: params.simTime,
   });
-  const skillTokens = systemPromptTokens + estimateTokens(guidance);
-  if (skillTokens > budget) {
-    throw new Error(
-      "Kazusa context budget cannot fit its system prompt additions.",
-    );
-  }
+  const skillTokens =
+    systemPromptTokens +
+    estimateTokens(guidance) +
+    (memory ? estimateTokens(memory) : 0);
   const situation: Message = {
     role: "user",
     content: [
@@ -214,98 +243,117 @@ export async function assembleContext(params: {
     timestamp: params.simTime,
   };
   const situationTokens = estimateTokens(situation);
-  if (skillTokens + situationTokens > budget) {
-    throw new Error("Kazusa context budget cannot fit current activity.");
-  }
-  let remaining = budget - skillTokens - situationTokens;
-  const brain = brainHistory(run.messages, run.prompt);
-  const history = [...brain.summaries, ...brain.turn];
-  remaining -= history.reduce(
-    (sum, message) => sum + estimateTokens(message),
-    0,
-  );
+  const summaries = brainHistory(run.messages, run.prompt).summaries;
+  return (request, contextWindow, recordsFrom) => {
+    // The host leaves less space as its current exchange grows.
+    const hostBudget = request.tokenBudget ?? Number.POSITIVE_INFINITY;
+    const maximum = config.maxContextTokens;
+    const budget = Math.max(
+      0,
+      maximum === "unlimited"
+        ? hostBudget
+        : contextWindow === undefined
+          ? Math.min(hostBudget, maximum)
+          : hostBudget - Math.max(0, contextWindow - maximum),
+    );
+    if (skillTokens > budget) {
+      throw new Error(
+        "Kazusa context budget cannot fit its system prompt additions.",
+      );
+    }
+    if (skillTokens + situationTokens > budget) {
+      throw new Error("Kazusa context budget cannot fit current activity.");
+    }
+    const { turn } = brainHistory(request.messages, request.prompt);
+    let remaining = budget - skillTokens - situationTokens;
+    remaining -= [...summaries, ...turn].reduce(
+      (sum, message) => sum + estimateTokens(message),
+      0,
+    );
 
-  // How past turns called tools, so the same mistake isn't made twice. The run
-  // under way is the model's already.
-  const toolHistory = renderToolHistory(
-    (params.brainTurns ?? []).filter((turn) => turn.id !== params.runId),
-    Math.min(
-      Math.max(0, remaining),
-      params.toolHistoryMaxTokens ?? config.toolHistoryMaxTokens,
-    ),
-    deliveries,
-  );
-  const toolHistoryMessages: Message[] = toolHistory
-    ? [
-        {
-          role: "user",
-          content: `[${formatSimTime(params.simTime)}] ${toolHistory}`,
-          timestamp: params.simTime,
-        },
-      ]
-    : [];
-  remaining -= toolHistoryMessages.reduce(
-    (sum, message) => sum + estimateTokens(message),
-    0,
-  );
+    // How past turns called tools, so the same mistake isn't made twice. The run
+    // under way is the model's already.
+    const toolHistory = renderToolHistory(
+      (params.brainTurns ?? []).filter((turn) => turn.id !== params.runId),
+      Math.min(
+        Math.max(0, remaining),
+        params.toolHistoryMaxTokens ?? config.toolHistoryMaxTokens,
+      ),
+      deliveries,
+    );
+    const toolHistoryMessages: Message[] = toolHistory
+      ? [
+          {
+            role: "user",
+            content: `[${formatSimTime(params.simTime)}] ${toolHistory}`,
+            timestamp: params.simTime,
+          },
+        ]
+      : [];
+    remaining -= toolHistoryMessages.reduce(
+      (sum, message) => sum + estimateTokens(message),
+      0,
+    );
 
-  // No source quotas or additional clipping beyond the native catalog's display
-  // projection. Skip records that cannot fit rather than cutting their text.
-  const records = renderLedgerRecords({
-    sessionsContext: params.sessionsContext,
-    simTime: params.simTime,
-    cutoff: ledgerCutoff(
-      params.simTime,
-      config.shortTermHours,
-      config.ledgerGridHours,
-    ),
-    tokenBudget:
-      config.ledgerMaxTokens === "unlimited"
-        ? remaining
-        : Math.min(remaining, config.ledgerMaxTokens),
-    trimTo: config.ledgerTrimTo,
-    ...(params.recordsFrom === undefined
-      ? {}
-      : { keepFrom: params.recordsFrom }),
-    text: deliveries,
-  });
+    // No source quotas or additional clipping beyond the native catalog's display
+    // projection. Skip records that cannot fit rather than cutting their text.
+    const records = renderLedgerRecords({
+      sessionsContext: params.sessionsContext,
+      simTime: params.simTime,
+      cutoff: ledgerCutoff(
+        params.simTime,
+        config.shortTermHours,
+        config.ledgerGridHours,
+      ),
+      tokenBudget:
+        config.ledgerMaxTokens === "unlimited"
+          ? remaining
+          : Math.min(remaining, config.ledgerMaxTokens),
+      trimTo: config.ledgerTrimTo,
+      ...(recordsFrom === undefined ? {} : { keepFrom: recordsFrom }),
+      text: deliveries,
+    });
 
-  // Leads with our own sim-time stamp: the host stamps any message without one,
-  // in its own format.
-  // Stamped with the day it starts, not now: an unchanging first line keeps the
-  // whole block in the provider's cache, and any stamp stops the host's own.
-  const stamp =
-    records.from === undefined
-      ? params.simTime
-      : Math.floor(records.from / DAY_MS) * DAY_MS;
-  const context: Message[] = records.text
-    ? [
-        {
-          role: "user",
-          content: `[${formatSimTime(stamp)}] ${deliveries("records", { records: records.text })}`,
-          timestamp: stamp,
-        },
-      ]
-    : [];
-  // The host appends the pending turn after this history. Never replay ledger
-  // records as assistant/tool messages or persist these synthetic context views.
-  // The situation comes before the turn under way: last, it reads as a new
-  // prompt after every tool result, and the model answers all over again.
-  const messages = [
-    ...context,
-    guidance,
-    ...toolHistoryMessages,
-    ...brain.summaries,
-    situation,
-    ...brain.turn,
-  ];
-  return {
-    messages,
-    estimatedTokens:
-      messages.reduce((sum, message) => sum + estimateTokens(message), 0) +
-      systemPromptTokens,
-    systemPromptAddition,
-    ...(records.from === undefined ? {} : { recordsFrom: records.from }),
+    // Leads with our own sim-time stamp: the host stamps any message without one,
+    // in its own format.
+    // Stamped with the day it starts, not now: an unchanging first line keeps the
+    // whole block in the provider's cache, and any stamp stops the host's own.
+    const stamp =
+      records.from === undefined
+        ? params.simTime
+        : Math.floor(records.from / DAY_MS) * DAY_MS;
+    const context: Message[] = records.text
+      ? [
+          {
+            role: "user",
+            content: `[${formatSimTime(stamp)}] ${deliveries("records", { records: records.text })}`,
+            timestamp: stamp,
+          },
+        ]
+      : [];
+    // The host appends the pending turn after this history. Never replay ledger
+    // records as assistant/tool messages or persist these synthetic context views.
+    // The situation comes before the turn under way: last, it reads as a new
+    // prompt after every tool result, and the model answers all over again.
+    const messages = [
+      ...(memory ? [memory] : []),
+      ...context,
+      guidance,
+      ...toolHistoryMessages,
+      ...summaries,
+      situation,
+      ...turn,
+    ];
+    return {
+      messages,
+      estimatedTokens:
+        messages.reduce((sum, message) => sum + estimateTokens(message), 0) +
+        systemPromptTokens,
+      ...(systemPrompt === undefined
+        ? { systemPromptAddition }
+        : { systemPrompt }),
+      ...(records.from === undefined ? {} : { recordsFrom: records.from }),
+    };
   };
 }
 
