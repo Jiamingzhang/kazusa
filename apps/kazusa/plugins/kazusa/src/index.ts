@@ -19,7 +19,7 @@ import type { CharacterStatus } from "@kazusa/client";
 import { createDecisionContextAssembler } from "./context-engine/decision-sources.ts";
 import { registerClock } from "./clock/register.ts";
 import { DEFAULT_CAPABILITIES, registerClockHttp } from "./clock/http.ts";
-import { registerContextEngine } from "./context-engine/register.ts";
+import { registerContextEngine, turnChats } from "./context-engine/register.ts";
 import { brainRequest } from "./memory/retrieve.ts";
 import { registerContextHttp } from "./context-engine/http.ts";
 import { directDecisions } from "./decisions/direct.ts";
@@ -157,6 +157,9 @@ export default definePluginEntry({
     const sleepTurnRef: {
       current?: (agentId: string, text: string) => Promise<void>;
     } = {};
+    // Messaging registers later; recall reads chats once it has, leaving out
+    // what the turn already shows (its stimuli and tail).
+    const messagingRef: { current?: ReturnType<typeof registerMessaging> } = {};
     const memory = registerMemory(api, {
       clock,
       broadcaster,
@@ -164,6 +167,9 @@ export default definePluginEntry({
       room: roomForSleep,
       turn: sleepTurnRef,
       places: placesRef,
+      episodes: (agentId, query) =>
+        messagingRef.current?.episodes(agentId, query, turnChats(agentId)) ??
+        [],
     });
     const location = registerLocation(api, {
       clock,
@@ -207,7 +213,6 @@ export default definePluginEntry({
       ],
       stage,
     });
-    const messagingRef: { current?: ReturnType<typeof registerMessaging> } = {};
     const perceptionRef: {
       current?: Pick<ReturnType<typeof registerPerception>, "runInput">;
     } = {};

@@ -139,27 +139,40 @@ A tool that lets a character look up what was said, with no decay. It is the
 safety valve for the shorter tail, and it builds the lexical episode reader that
 §3 reuses.
 
-- [ ] Add an FTS5 table over the message bodies in the existing message
+- [x] Add an FTS5 table over the message bodies in the existing message
       database. FTS5 is SQLite's built-in BM25 index, the same one the wiki's
       keyword signal uses (`memory/index.ts`), so chats share its tokenizer,
       `searchQuery` and `bm25()` scoring. Triggers keep it current in the same
       transaction as each write, so it never lags and needs no checkpoint or job
       queue. Backfill is a single `rebuild`. It persists with the messages
       instead of being rebuilt in memory at every start, as the wiki's is. Its
-      `unicode61` tokenizer does not split CJK text; §4 covers that.
-- [ ] Read authorization: the character's own `received` rows, which record the
+      `unicode61` tokenizer does not split CJK text; §4 covers that. It indexes
+      the words as heard (`heardAs`), through an external-content view, so they
+      are stored once ([chat search](messaging.md#chat-search)).
+- [x] Read authorization: the character's own `received` rows, which record the
       audience at the time of each message. Apply it inside the query, before
-      ranking.
-- [ ] Episode window: expand each hit along its chat's sequence to about 300–400
+      ranking. Lines they have not read (`unread`) are left out too.
+- [x] Episode window: expand each hit along its chat's sequence to about 300–400
       tokens. Stop at a 30-sim-minute silence or an audience change. Merge
-      overlapping windows. Match exact entities as well: a person, a place, or a
-      page name in the query matches the sender or a mention.
-- [ ] Expose it through `recall`, which returns episodes after wiki entries. No
+      overlapping windows. Silence decided by medium (2026-11-30): 15 sim
+      minutes in person, 12 sim hours in text chats, where replies wait for the
+      reader's activity to end. Episodes fill about 1,500 tokens rather than a
+      fixed count, and leave out what the turn already shows. Match exact
+      entities as well: a person, a place, or a page name in the query matches
+      the sender or a mention.
+- [x] Expose it through `recall`, which returns episodes after wiki entries. No
       separate tool. Wording comes from `kazusa-tools`.
-- [ ] **Accept.** Unit tests for eligibility: a character who left a group, or
-      joined it later, never sees lines outside their own audience. Lab check
-      that a promise made more than an hour earlier in a chat is found when
-      asked about.
+- [x] **Accept.** Unit tests for eligibility: a character who left a group, or
+      joined it later, never sees lines outside their own audience
+      (`messaging/episodes.test.ts`, with unread lines, window boundaries,
+      merging, ranking and entities; the `recall` output in
+      `memory/tools.test.ts`). Lab check that a promise made more than an hour
+      earlier in a chat is found when asked about: on a world-lab clone
+      (2026-11-30), asked 2h14m later with an empty tail, Yuuka called `recall`
+      and named both things she had promised Noa, which were in neither her
+      activities nor `MEMORY.md`. Seen there and fixed since: the question being
+      answered came back as an episode, and a reply Perception deferred past 30
+      minutes landed in its own episode, apart from the request.
 
 ## 3. Earlier episodes come to mind
 
@@ -173,10 +186,17 @@ Passive recall: the §2 reader runs in the prefetch, alongside the wiki.
 - [ ] Limit to the last 72 sim hours with a recency decay. A 24-sim-hour
       half-life is the first candidate. Evaluate recency and diversity
       separately from wiki relevance.
-- [ ] Inject at most three episodes under their own budget, inside On your mind.
-      Remove lines already in the active tail and drop episodes left empty.
+- [ ] Inject episodes inside On your mind under their own budget, limited by
+      relevance (§4's threshold once there is one), not by a count.
+- [ ] The tail gives way to the episodes: remove from the active tail every line
+      a fetched episode covers, so the live tail keeps only what no episode
+      holds. Show as little live tail as possible: verbatim recent dialogue is
+      what wears down a character's voice (the reason for §1). `recall` works
+      the other way round only because the tail is frozen when the run starts: a
+      tool result can't shrink it, so `recall` leaves out what the tail shows.
 - [ ] **Accept.** The lab A/B against §2 should show fewer missed commitments
-      and no loss of voice. Report retrieval precision on a labelled sample.
+      and no loss of voice, with a shorter tail: each line appears once, in an
+      episode or in the tail. Report retrieval precision on a labelled sample.
       Tests must show that each huddle member gets canon, their own impressions,
       and only their own episodes.
 
@@ -196,6 +216,9 @@ number.
       Rebuild from the messages when the chunk table is lost.
 - [ ] Reuse the turn's query vectors. Serve lexical results when a chunk vector
       or the provider is missing.
+- [ ] Limit episodes by relevance, not count: with vectors (and §5's links), set
+      a retrieval threshold, for `recall` and passive recall alike. Until then
+      the keyword floor and a token budget stand in.
 - [ ] **Accept.** Index lag under load (145-character demo world), precision
       against §3 on the same labelled sample, and prefetch latency.
 
