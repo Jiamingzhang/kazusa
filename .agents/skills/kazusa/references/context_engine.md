@@ -20,15 +20,17 @@ World-character brain turns with a wiki card return a complete
 preserves it at the native model boundary: no host system boilerplate, late
 model identity, generic inbound metadata or automatic timezone stamps. The old
 `host-prompt.ts` regex handler is removed. The per-run prompt policy keeps native
-composition and fallback for system-agent and cardless brain turns, with the
-host clock suppressed for both. Card-backed characters require owned assembly.
+composition and fallback for cardless brain turns, with the host clock
+suppressed. Card-backed characters, including the system agent, require owned
+assembly.
 The host leaves space for the replacement system text, and Kazusa charges it
 once when packing the prompt.
 
 The system text contains the stable `roleplay-conventions` skill and the full
-authored character wiki page. The first context message contains the full
-authored `MEMORY.md`, including its dated plans. Only wiki-link markup is
-replaced with resolved page names. Frontmatter, private sections, and custom
+authored character wiki page. For the system agent it also includes authored
+operator guidance from the workspace `SOUL.md`. The first context message
+contains the full authored `MEMORY.md`, including its dated plans. Only
+wiki-link markup is replaced with resolved page names. Frontmatter, private sections, and custom
 authored text stay in place. Character/world skill overrides still take
 precedence over base defaults.
 
@@ -199,9 +201,10 @@ What each setting does and where it is stored: [Settings](#settings).
    stream into append order so equal-time records remain ordered.
 3. Filter the simulated-time window. Keep visible text, including authored
    monologues; exclude tool internals, hidden reasoning, and `NO_REPLY`.
-4. Budget full `context-conventions`, state-selected `task-lifecycle` (no task
-   or overdue) or `task-interrupt` (ongoing), and native memory guidance, most
-   stable first; the simulation time leads the situation message instead.
+4. Budget the owned prompt for card-backed characters or the native memory
+   addition for host-composed runs. Include `task-lifecycle` for missing or due
+   activities and `task-interrupt` for ongoing ones. Simulation time leads the
+   situation message.
    Reserve the pinned current-activity view, then recent whole brain turns and
    bounded whole personal-wiki impressions. Preserve tool pairs and recovery
    summaries. Fail clearly if mandatory additions do not fit; do not silently
@@ -359,9 +362,10 @@ settings fall back to: under `plugins.entries.kazusa.config`, `contextEngine`
 
 ## State-selected skill resolution (SkillLoader)
 
-The admin and cardless paths load `context-conventions`. All paths select one
-task skill from authoritative current-task state: missing/overdue means `task-lifecycle`;
-ongoing means `task-interrupt`. Selection does not depend on whether the host
+`roleplay-conventions` belongs to the owned prompt for characters with a wiki
+card, including the system agent. Brain turns select a task skill
+from the current activity: missing or due means `task-lifecycle`, and ongoing
+means `task-interrupt`. Selection does not depend on whether the host
 supplies `run.prompt`, and incoming chat content never chooses system
 instructions. Skills are full injected bodies, not a hint to read a file.
 
@@ -393,9 +397,8 @@ lack sender metadata), and keeps only messages the character has read, by their
 read receipts (`markRead`): `IGNORE`d stimuli were never shown and waiting
 (`DEFER`, delayed `WAKE`) ones are unread. In a text chat, showing one message
 reads everything above it, as opening the chat would. This is how a character
-notices a conversation they read but forgot to answer. The `context-conventions`
-skill says the list is not a demand: a closed conversation or a deliberate
-silence needs nothing.
+notices a conversation they read but forgot to answer. The list is a reminder
+that can be used when the character feels like replying.
 
 ## Records grouped by chat
 
@@ -417,9 +420,8 @@ where it was.
 
 The Context Engine packages selected experience records into a single synthetic
 user message containing the stream groups directly (e.g. `### tasks`,
-`### chat:direct:bob`). Because `context-conventions` already defines the
-temporal and operational rules in `systemPromptAddition`, the engine avoids
-hardcoding prose or warning banners in TypeScript.
+`### chat:direct:bob`). The roleplay guidance identifies older lines as
+history. `kazusa-deliveries` supplies the record wording.
 
 Stream keys are formatted via `formatSessionHeader(sessionKey)` by stripping
 `agent:<id>:` (e.g. `agent:alice:tasks` becomes `tasks`,

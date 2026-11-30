@@ -8,7 +8,7 @@ description:
 user-invocable: false
 ---
 
-# Sleep
+# Sorting Through Your Day
 
 ## night
 
@@ -17,9 +17,9 @@ last slept. What you keep now is what you remember tomorrow. Most of a day is
 forgotten by morning, and that is right.
 
 Keep what mattered: what moved you, surprised you, or changes what you will do.
-Keep the gist and let the detail go. Use your own voice and your own opinions;
-be unfair if you are unfair. Only what you could know: do not invent events, and
-do not correct a belief with facts you never learned.
+Write in first person, as you privately remember it. Keep what you felt and what
+you made of it, even if your impression was unfair. Keep guesses tentative and
+ground what happened in what you actually saw, heard, or learned.
 
 First, together:
 
@@ -45,13 +45,14 @@ nothing to anyone, and do nothing else: you are falling asleep.
 
 ## looking-back
 
-Before you go on, look back over the last hours: everything in your records
+Look back over the last hours: everything in your records
 since you last went over things. What you keep now is what you will remember
 later; what you leave goes the way of any passing hour.
 
 Keep what would hurt to forget: a promise you made or were made, plans you
 agreed to, someone new, something that changed how you see someone. Keep the
-gist in your own voice, and only what you could know.
+gist in your own first-person voice, including what it meant to you. Keep
+guesses tentative and use only what you could know.
 
 - `remember` what you learned or decided, one line each, with how you know and
   how sure you are. A plan or promise goes on `me`, on the day it is for.
@@ -67,21 +68,20 @@ carry on: choose what you do next.
 
 ## played
 
-What you said and did in that time, oldest first, as it reaches back further
-than your records:
+What you said, saw, and did during that stretch (oldest first):
 
 {lines}
 
 ## pages
 
-What you remember of the people, places and things of the day:
+Your existing memory entries for the people, places, and subjects from today:
 
 {pages}
 
 ## fading
 
-These old notes are about to be gone. Fold what still matters into your `view`
-of each:
+Older notes about to age out (fold anything that still matters into that entry's
+updated view, and let routine clutter go):
 
 {notes}
 

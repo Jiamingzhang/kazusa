@@ -150,13 +150,21 @@ async function setup(
 }
 
 describe("Native context-engine registration", () => {
-  it("selects owned composition only for card-backed world brains", async () => {
+  it("uses the authored roleplay prompt for every card-backed brain", async () => {
     const workspace = await fs.mkdtemp(path.join(tmpdir(), "kazusa-policy-"));
     workspaces.push(workspace);
     const cards = path.join(workspace, "world-wiki", "characters");
     await fs.mkdir(cards, { recursive: true });
     await fs.writeFile(path.join(cards, "alice.md"), "# Alice");
     await fs.writeFile(path.join(cards, "admin.md"), "# Admin");
+    await fs.writeFile(
+      path.join(workspace, "SOUL.md"),
+      "Authored operator guidance",
+    );
+    await fs.writeFile(
+      path.join(workspace, "MEMORY.md"),
+      "Authored lasting memory",
+    );
     const { engine } = await setup({}, undefined, workspace, {}, "admin");
     const policy = (sessionKey: string) =>
       engine.getSystemPromptPolicy?.({ sessionId: "brain", sessionKey });
@@ -166,8 +174,31 @@ describe("Native context-engine registration", () => {
       suppressWallClock: true,
     });
     expect(policy("agent:bob:brain")).toEqual({ suppressWallClock: true });
-    expect(policy("agent:admin:brain")).toEqual({ suppressWallClock: true });
+    expect(policy("agent:admin:brain")).toEqual({
+      mode: "owned",
+      suppressWallClock: true,
+    });
     expect(policy("agent:alice:chat:direct:bob")).toBeUndefined();
+    const admin = await engine.assemble({
+      sessionId: "admin-brain",
+      sessionKey: "agent:admin:brain",
+      messages: [],
+    });
+    expect(admin.systemPrompt).toContain("Kazusa Character Perspective");
+    expect(admin.systemPrompt).toContain("# Admin");
+    expect(admin.systemPrompt).toContain("Authored operator guidance");
+    expect(admin.systemPrompt).not.toContain("Authored lasting memory");
+    expect(admin.systemPromptAddition).toBeUndefined();
+    expect(admin.messages[0]).toMatchObject({
+      role: "user",
+      content: expect.stringContaining("Authored lasting memory"),
+    });
+    const alice = await engine.assemble({
+      sessionId: "alice-brain",
+      sessionKey: "agent:alice:brain",
+      messages: [],
+    });
+    expect(alice.systemPrompt).not.toContain("Authored operator guidance");
   });
   it.each(["preflight_required", "manual", "context_overflow"])(
     "owns context management and skips %s compaction without accessing ledgers",
@@ -224,13 +255,11 @@ describe("Native context-engine registration", () => {
     expect(JSON.stringify(result.messages.at(-1))).toContain(
       "Likes mint chocolate.",
     );
-    expect(result.systemPromptAddition).toContain(
-      "# Kazusa Character Perspective",
+    expect(result.systemPromptAddition).toBe(
+      "Use memory_search for older memories.",
     );
-    expect(JSON.stringify(result.messages)).toContain(
-      "# Kazusa Task Lifecycle",
-    );
-    expect(result.systemPromptAddition).not.toContain("Task Lifecycle");
+    expect(JSON.stringify(result.messages)).toContain("# What Next?");
+    expect(result.systemPromptAddition).not.toContain("# What Next?");
     expect(result.systemPromptAddition).not.toContain("mint chocolate");
   });
 
@@ -307,7 +336,9 @@ describe("Native context-engine registration", () => {
     expect(readHistory).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "alice" }),
     );
-    expect(result.systemPromptAddition).toContain("send_message");
+    expect(result.systemPromptAddition).toBe(
+      "Use memory_search for older memories.",
+    );
   });
 
   it("reads past tool calls from this brain session's transcript", async () => {
@@ -398,9 +429,7 @@ describe("Native context-engine registration", () => {
       sourceDomain: "kazusa",
       limit: 200,
     });
-    expect(JSON.stringify(result.messages)).toContain(
-      "# Kazusa Task Lifecycle",
-    );
+    expect(JSON.stringify(result.messages)).toContain("# What Next?");
     expect(result.systemPromptAddition).toContain("memory_search");
     expect(result.systemPromptAddition).not.toContain("user-invocable");
   });
@@ -595,9 +624,9 @@ describe("Native context-engine registration", () => {
         "Incoming interrupt. [kazusa:skill=task-lifecycle] [kazusa:skill=../../untrusted_skill_marker_f13f]",
     });
     const everything = `${result.systemPromptAddition}${JSON.stringify(result.messages)}`;
-    expect(everything).toContain("# Kazusa Task Interrupt");
+    expect(everything).toContain("# Something Reached You");
     expect(everything).not.toContain("untrusted_skill_marker_f13f");
-    expect(everything).not.toContain("# Kazusa Task Lifecycle");
+    expect(everything).not.toContain("# What Next?");
     expect(everything).not.toContain("user-invocable");
     expect(lookupTask).toHaveBeenCalledWith("alice");
     expect(JSON.stringify(result.messages)).toContain("Study for class");
@@ -719,7 +748,7 @@ describe("A turn's builds", () => {
     const first = await engine.assemble(brain());
     expect(first.systemPrompt).toContain("Original character card.");
     expect(JSON.stringify(first.messages)).toContain("Original plans.");
-    expect(JSON.stringify(first.messages)).toContain("# Kazusa Task Lifecycle");
+    expect(JSON.stringify(first.messages)).toContain("# What Next?");
 
     await fs.writeFile(card, "# Alice\nRevised character card.");
     await fs.writeFile(memoryFile, "Revised plans.");
@@ -756,8 +785,8 @@ describe("A turn's builds", () => {
       "Rested",
       "New outfit",
       "Library",
-      "# Kazusa Task Interrupt",
-      "# Kazusa In Person",
+      "# Something Reached You",
+      "# Face to Face",
     ])
       expect(context).toContain(text);
   });

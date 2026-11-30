@@ -61,6 +61,7 @@ export async function prepareContext(params: {
    */
   readonly run: Parameters<ContextEngine["assemble"]>[0];
   readonly characterPage?: string;
+  readonly authoredGuidance?: string;
   readonly authoredMemory?: string;
   readonly pageName?: (id: string) => string | undefined;
   readonly agentId: string;
@@ -108,20 +109,23 @@ export async function prepareContext(params: {
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
   };
-  const conventionsSkill = config.skills.conventions;
   const lifecycleSkill = config.skills.lifecycle;
   const interruptSkill = config.skills.interrupt;
 
   const ownsSystemPrompt = params.characterPage !== undefined;
-  const baseConventions = await skillLoader.loadSkill(
-    ownsSystemPrompt ? config.skills.roleplay : conventionsSkill,
-    resolutionContext,
-  );
   const nameOf = params.pageName ?? (() => undefined);
   const systemPrompt =
     params.characterPage === undefined
       ? undefined
-      : [baseConventions, renderAuthoredPage(params.characterPage, nameOf)]
+      : [
+          await skillLoader.loadSkill(
+            config.skills.roleplay,
+            resolutionContext,
+          ),
+          renderAuthoredPage(params.characterPage, nameOf),
+          params.authoredGuidance &&
+            renderAuthoredPage(params.authoredGuidance, nameOf),
+        ]
           .filter(Boolean)
           .join("\n\n");
   const memory: Message | undefined =
@@ -177,17 +181,12 @@ export async function prepareContext(params: {
   // never here.
   const systemPromptAddition = ownsSystemPrompt
     ? undefined
-    : [
-        baseConventions,
-        buildMemorySystemPromptAddition({
-          availableTools: run.availableTools ?? new Set(),
-          citationsMode: run.citationsMode,
-          agentId: params.agentId,
-          agentSessionKey: run.sessionKey,
-        }),
-      ]
-        .filter(Boolean)
-        .join("\n\n");
+    : buildMemorySystemPromptAddition({
+        availableTools: run.availableTools ?? new Set(),
+        citationsMode: run.citationsMode,
+        agentId: params.agentId,
+        agentSessionKey: run.sessionKey,
+      });
   // The skills chosen by state change between turns, so they come after the
   // records, which grow every turn and are never reused past their end anyway.
   const guidance: Message = {
