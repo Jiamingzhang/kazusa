@@ -1,7 +1,17 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { FTS_TOKENIZER } from "../memory/index.ts";
+import {
+  CHUNK_OVERLAP,
+  EPISODE_TOKENS,
+  EPISODE_SILENCE_MS,
+  chunkLine,
+  lineCost,
+  mediumOf,
+  type Medium,
+} from "./chunks.ts";
 import { heardAs } from "./conversations.ts";
 import type { MessageCopy, MessageDelivery } from "./messaging.ts";
 
@@ -60,16 +70,74 @@ export interface FoundMessage {
   readonly score: number;
 }
 
-/**
- * Lines a search leaves out, because the reader's turn already shows them: the
- * chats' lines from `since` on, and these messages.
- */
+/** Lines a search leaves out, because the reader's turn already shows them. */
 export interface Hidden {
-  /** Chat ids. */
-  readonly chats: readonly string[];
-  readonly since: number;
   /** Message ids. */
   readonly ids: readonly string[];
+}
+
+/**
+ * A saved stretch of one chat (chat-context-migration.md §4): the unit chunk
+ * keywords and vectors score. Who reads it still sees only their own lines.
+ */
+export interface Chunk {
+  readonly n: number;
+  readonly chatId: string;
+  /** Its first and last message's acceptance sequence, both included. */
+  readonly firstSequence: number;
+  readonly lastSequence: number;
+  /** Sim times of its first and last line. */
+  readonly firstAt: number;
+  readonly lastAt: number;
+  /** How many lines, the shared ones included. */
+  readonly lines: number;
+  readonly medium: Medium;
+  /** A huddle's place, when it was known as the lines were said. */
+  readonly place?: string;
+  /** What closed it: a silence or the size cap; open while neither has. */
+  readonly closed?: "silence" | "size";
+  /** Its messages' ids, oldest first. */
+  readonly ids: readonly string[];
+  /** Everyone who heard any of it, frozen as each line was said. */
+  readonly audience: readonly string[];
+}
+
+/** A chunk a search found, with how well it matched. */
+export interface FoundChunk {
+  readonly chunk: Chunk;
+  /** BM25 or cosine, higher is better; comparable within one search only. */
+  readonly score: number;
+}
+
+/** Which chunks a chunk search reads. */
+export interface ChunkWithin {
+  readonly limit: number;
+  /** Only chunks whose last line is from this sim time on. */
+  readonly since?: number;
+  /**
+   * Only chunks with a line the reader took in that the turn doesn't show,
+   * checked before the limit (`findChunks`).
+   */
+  readonly hidden?: Hidden;
+  /** Only chunks with no vector for this model yet (`findChunks`). */
+  readonly withoutVector?: string;
+}
+
+/** Closed chunks still to embed with one model, in the order they closed. */
+export interface PendingChunks {
+  /** Distinct texts with no vector yet for the model. */
+  readonly texts: readonly { readonly hash: string; readonly text: string }[];
+  /** The checkpoint once these are done: the last close read. */
+  readonly through: number;
+}
+
+/** How far a model's chunk vectors have got. */
+export interface ChunkIndexState {
+  /** Chunks closed so far, and the last close embedded. */
+  readonly closed: number;
+  readonly embeddedThrough: number;
+  /** Real time the oldest chunk still to embed closed, if any. */
+  readonly oldestPendingAt?: number;
 }
 
 /** What a search reads at most, and of what. */
@@ -81,6 +149,8 @@ export interface SearchWithin {
   readonly since?: number;
   /** Left out before the limit. */
   readonly hidden?: Hidden;
+  /** Only lines no closed chunk holds, left out before the limit. */
+  readonly unchunked?: boolean;
 }
 
 /** The lines either side of one, as `around` reads them. */
@@ -107,7 +177,11 @@ export interface MessageStore {
   register(
     id: string,
     delivery: MessageDelivery,
-    opts?: { readonly assertCurrent?: () => void },
+    opts?: {
+      readonly assertCurrent?: () => void;
+      /** A huddle's place, kept with the chunk the message joins. */
+      readonly placeId?: string;
+    },
   ): Promise<void>;
   /** The highest acceptance sequence so far; 0 before the first message. */
   lastSequence(): number;
@@ -173,6 +247,61 @@ export interface MessageStore {
     message: Pick<MessageDelivery, "id" | "chatId" | "sequence">,
     limit: number,
   ): Neighbours;
+  /**
+   * Closes the open chunks whose chat has been quiet past its silence by sim
+   * time `now`; how many it closed.
+   */
+  closeQuiet(now: number): number;
+  /** The chat's newest closed chunk: the chat tail reads what follows it. */
+  lastClosed(chatId: string): Chunk | undefined;
+  /** The closed chunk of the same chat that began before this one. */
+  chunkBefore(
+    chunk: Pick<Chunk, "chatId" | "firstSequence">,
+  ): Chunk | undefined;
+  /**
+   * The newest closed chunk holding this message, if one does; with `open`, the
+   * open one too.
+   */
+  chunkHolding(
+    message: Pick<MessageDelivery, "chatId" | "sequence">,
+    options?: { readonly open?: boolean },
+  ): Chunk | undefined;
+  /**
+   * Closed chunks `participant` heard whose text matches the FTS5 query
+   * `match`, best first. A chunk counts only when they took in (received and
+   * read) at least half its lines: one they joined late or left early would
+   * rank by words they never heard.
+   */
+  findChunks(
+    participant: string,
+    match: string,
+    within: ChunkWithin,
+  ): FoundChunk[];
+  /**
+   * Closed chunks `participant` heard (half the lines, as `findChunks`) with a
+   * vector for `model`, nearest to each of `vectors` first: one list per
+   * vector.
+   */
+  nearestChunks(
+    participant: string,
+    model: string,
+    vectors: readonly Float32Array[],
+    within: ChunkWithin,
+  ): FoundChunk[][];
+  /** What `participant` took in of a chunk, oldest first. */
+  chunkLines(participant: string, chunk: Chunk): MessageDelivery[];
+  /** The next closed chunks to embed with `model`, after its checkpoint. */
+  pendingChunks(model: string, limit: number): PendingChunks;
+  /** Saves vectors for `model` and moves its checkpoint, in one write. */
+  addChunkVectors(
+    model: string,
+    vectors: readonly {
+      readonly hash: string;
+      readonly vector: Float32Array;
+    }[],
+    through: number,
+  ): void;
+  chunkIndexState(model: string): ChunkIndexState;
 }
 
 /**
@@ -394,15 +523,88 @@ BEGIN
 END;
 `;
 
-const VERSION = 3;
+/**
+ * Saved episode chunks (version 4, chat-context-migration.md §4): each chat cut
+ * as it is said into stretches of about `EPISODE_TOKENS`, at a silence or the
+ * size cap, with the cap's chunks sharing `CHUNK_OVERLAP` lines with the next.
+ * A chunk is final once closed: only then is its text indexed (`chunk_text`)
+ * and embedded (`chunk_vectors`, by text hash and model, so a rebuild costs
+ * nothing to embed again). `closed_seq` numbers closes in order, the embedder's
+ * checkpoint (`chunk_progress`). `chunk_audience` lists who heard any of each
+ * chunk, for an indexed read of a reader's own.
+ */
+const CHUNKS = `
+CREATE TABLE IF NOT EXISTS chunks (
+  n INTEGER PRIMARY KEY,
+  chat INTEGER NOT NULL,
+  first_sequence INTEGER NOT NULL,
+  last_sequence INTEGER NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  lines INTEGER NOT NULL,
+  tokens INTEGER NOT NULL,
+  medium TEXT NOT NULL,
+  place TEXT,
+  closed TEXT,
+  closed_seq INTEGER,
+  closed_at INTEGER,
+  hash TEXT,
+  ids TEXT NOT NULL,
+  audience TEXT NOT NULL,
+  words TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS chunks_by_chat ON chunks (chat, last_sequence)
+  WHERE closed IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS chunks_open ON chunks (chat)
+  WHERE closed IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS chunks_by_close ON chunks (closed_seq)
+  WHERE closed_seq IS NOT NULL;
+CREATE TABLE IF NOT EXISTS chunk_audience (
+  participant TEXT NOT NULL,
+  chunk INTEGER NOT NULL,
+  PRIMARY KEY (participant, chunk)
+) STRICT, WITHOUT ROWID;
+CREATE VIRTUAL TABLE IF NOT EXISTS chunk_text USING fts5(
+  words, content = '', tokenize = '${FTS_TOKENIZER}'
+);
+CREATE TABLE IF NOT EXISTS chunk_vectors (
+  hash TEXT NOT NULL,
+  model TEXT NOT NULL,
+  vector BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (hash, model)
+) STRICT;
+CREATE TABLE IF NOT EXISTS chunk_progress (
+  model TEXT PRIMARY KEY,
+  through INTEGER NOT NULL
+) STRICT;
+`;
+
+const VERSION = 4;
 
 const DATABASES = Symbol.for("kazusa.messageDatabases");
+
+/** Cosine similarity; 0 when either is all zeros or they differ in size. */
+function cosine(a: Float32Array, b: Float32Array): number {
+  if (a.length !== b.length) return 0;
+  let dot = 0;
+  let aa = 0;
+  let bb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    dot += a[i] * b[i];
+    aa += a[i] * a[i];
+    bb += b[i] * b[i];
+  }
+  return aa && bb ? dot / Math.sqrt(aa * bb) : 0;
+}
 
 export interface MessageDatabaseOptions {
   /** The database file, or `:memory:`. */
   readonly path: string;
   /** Real time, for when a message was first saved. */
   readonly now?: () => number;
+  /** The silences that close a chunk (`EPISODE_SILENCE_MS` by default). */
+  readonly silence?: { readonly inPerson: number; readonly text: number };
 }
 
 /**
@@ -438,6 +640,7 @@ export function openMessageDatabase(
 function createStore({
   path: file,
   now = Date.now,
+  silence: silences = EPISODE_SILENCE_MS,
 }: MessageDatabaseOptions): MessageStore {
   const db = new DatabaseSync(file);
   db.exec(
@@ -475,6 +678,9 @@ function createStore({
     if (fresh)
       db.exec("INSERT INTO message_text (message_text) VALUES ('rebuild')");
   });
+
+  // The chunk schema; its rows are cut (or cut again) below, with a marker.
+  db.exec(CHUNKS);
 
   const MESSAGE = "m.*, c.chat_id";
   const FROM = "messages m JOIN chats c ON c.n = m.chat";
@@ -564,13 +770,9 @@ function createStore({
        SELECT 1 FROM unread u WHERE u.agent_id = :who AND u.chat = m.chat
          AND u.sequence = m.sequence AND u.n = m.n)`;
   // Not what the reader's turn shows (`Hidden`), before any limit.
-  const SHOWN = `AND m.id NOT IN (SELECT value FROM json_each(:hideIds))
-       AND NOT (m.timestamp >= :hideSince AND c.chat_id IN
-         (SELECT value FROM json_each(:hideChats)))`;
+  const SHOWN = `AND m.id NOT IN (SELECT value FROM json_each(:hideIds))`;
   const hide = (hidden?: Hidden) => ({
     hideIds: JSON.stringify(hidden?.ids ?? []),
-    hideChats: JSON.stringify(hidden?.chats ?? []),
-    hideSince: hidden?.since ?? 0,
   });
   const matching = db.prepare(
     `SELECT ${MESSAGE}, bm25(message_text) AS rank
@@ -580,6 +782,10 @@ function createStore({
          OR m.sender IN (SELECT value FROM json_each(:senders)))
        ${SHOWN}
        AND m.timestamp >= :since
+       AND (:unchunked = 0 OR NOT EXISTS (
+         SELECT 1 FROM chunks k WHERE k.chat = m.chat
+           AND k.closed IS NOT NULL AND k.last_sequence >= m.sequence
+           AND k.first_sequence <= m.sequence))
      ORDER BY rank LIMIT :limit`,
   );
   const fromSenders = db.prepare(
@@ -600,6 +806,274 @@ function createStore({
      ORDER BY m.sequence, m.id LIMIT :limit`,
   );
 
+  // Chunks: each new message joins its chat's open chunk, or closes it and
+  // starts the next (`chunkMessage`).
+  const CHUNK = "k.*, c.chat_id";
+  const openChunk = db.prepare(
+    `SELECT ${CHUNK} FROM chunks k JOIN chats c ON c.n = k.chat
+     WHERE k.chat = ? AND k.closed IS NULL`,
+  );
+  const addChunk = db.prepare(
+    `INSERT INTO chunks (chat, first_sequence, last_sequence, first_at, last_at,
+       lines, tokens, medium, place, ids, audience, words)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
+  );
+  const growChunk = db.prepare(
+    `UPDATE chunks SET last_sequence = ?, last_at = ?, lines = ?, tokens = ?,
+       place = coalesce(place, ?), ids = ?, audience = ?, words = ?
+     WHERE n = ?`,
+  );
+  const closeChunk = db.prepare(
+    `UPDATE chunks SET closed = ?, closed_at = ?, hash = ?,
+       closed_seq = (SELECT coalesce(max(closed_seq), 0) + 1 FROM chunks
+                     WHERE closed_seq IS NOT NULL)
+     WHERE n = ?`,
+  );
+  const indexChunk = db.prepare(
+    "INSERT INTO chunk_text (rowid, words) VALUES (?, ?)",
+  );
+  const hearChunk = db.prepare(
+    "INSERT OR IGNORE INTO chunk_audience (participant, chunk) VALUES (?, ?)",
+  );
+  const quietChunks = db.prepare(
+    `SELECT n, words, ids FROM chunks WHERE closed IS NULL
+       AND last_at < :now - (CASE medium WHEN 'in person' THEN :inPerson
+                             ELSE :text END)`,
+  );
+  const closedBefore = db.prepare(
+    `SELECT ${CHUNK} FROM chunks k JOIN chats c ON c.n = k.chat
+     WHERE k.chat = ? AND k.closed IS NOT NULL AND k.first_sequence < ?
+     ORDER BY k.first_sequence DESC LIMIT 1`,
+  );
+  const newestClosed = db.prepare(
+    `SELECT ${CHUNK} FROM chunks k JOIN chats c ON c.n = k.chat
+     WHERE k.chat = ? AND k.closed IS NOT NULL
+     ORDER BY k.last_sequence DESC LIMIT 1`,
+  );
+  const holding = db.prepare(
+    `SELECT ${CHUNK} FROM chunks k JOIN chats c ON c.n = k.chat
+     WHERE k.chat = :chat AND (k.closed IS NOT NULL OR :open)
+       AND k.last_sequence >= :sequence AND k.first_sequence <= :sequence
+     ORDER BY k.last_sequence DESC LIMIT 1`,
+  );
+  // Took in at least half its lines: received, with no `unread` row.
+  const HALF = `2 * (SELECT count(*) FROM received r
+       WHERE r.participant = :who AND r.chat = k.chat
+         AND r.sequence BETWEEN k.first_sequence AND k.last_sequence
+         AND NOT EXISTS (
+           SELECT 1 FROM unread u WHERE u.agent_id = :who AND u.chat = r.chat
+             AND u.sequence = r.sequence AND u.n = r.n)) >= k.lines`;
+  const matchingChunks = db.prepare(
+    `SELECT ${CHUNK}, bm25(chunk_text) AS rank
+     FROM chunk_text JOIN chunks k ON k.n = chunk_text.rowid
+       JOIN chats c ON c.n = k.chat
+       JOIN chunk_audience a ON a.participant = :who AND a.chunk = k.n
+     WHERE chunk_text MATCH :match AND k.last_at >= :since AND ${HALF}
+       AND EXISTS (
+         SELECT 1 FROM received r JOIN messages m ON m.n = r.n
+         WHERE r.participant = :who AND r.chat = k.chat
+           AND r.sequence BETWEEN k.first_sequence AND k.last_sequence
+           AND m.id NOT IN (SELECT value FROM json_each(:hideIds))
+           AND NOT EXISTS (
+             SELECT 1 FROM unread u WHERE u.agent_id = :who
+               AND u.chat = r.chat AND u.sequence = r.sequence
+               AND u.n = r.n))
+       AND (:noVector IS NULL OR NOT EXISTS (
+         SELECT 1 FROM chunk_vectors v
+         WHERE v.hash = k.hash AND v.model = :noVector))
+     ORDER BY rank LIMIT :limit`,
+  );
+  const vectorsHeard = db.prepare(
+    `SELECT ${CHUNK}, v.vector FROM chunk_audience a
+       JOIN chunks k ON k.n = a.chunk JOIN chats c ON c.n = k.chat
+       JOIN chunk_vectors v ON v.hash = k.hash AND v.model = :model
+     WHERE a.participant = :who AND k.last_at >= :since AND ${HALF}`,
+  );
+  const linesOfChunk = db.prepare(
+    `SELECT ${MESSAGE} FROM ${FROM} ${READ}
+       AND m.chat = :chat AND m.sequence BETWEEN :first AND :last
+     ORDER BY m.sequence, m.id`,
+  );
+  const checkpoint = db.prepare(
+    "SELECT through FROM chunk_progress WHERE model = ?",
+  );
+  const setCheckpoint = db.prepare(
+    `INSERT INTO chunk_progress (model, through) VALUES (?, ?)
+     ON CONFLICT (model) DO UPDATE SET through = excluded.through`,
+  );
+  const closedAfter = db.prepare(
+    `SELECT k.closed_seq, k.hash, k.words, v.hash AS done
+     FROM chunks k LEFT JOIN chunk_vectors v ON v.hash = k.hash AND v.model = ?
+     WHERE k.closed_seq > ? ORDER BY k.closed_seq LIMIT ?`,
+  );
+  const addVector = db.prepare(
+    `INSERT OR IGNORE INTO chunk_vectors (hash, model, vector, created_at)
+     VALUES (?, ?, ?, ?)`,
+  );
+  const lastClose = db.prepare(
+    `SELECT coalesce(max(closed_seq), 0) AS n FROM chunks
+     WHERE closed_seq IS NOT NULL`,
+  );
+  const oldestPending = db.prepare(
+    `SELECT closed_at FROM chunks WHERE closed_seq > ?
+     ORDER BY closed_seq LIMIT 1`,
+  );
+
+  /** A stored chunk row. */
+  interface ChunkRow {
+    readonly n: number;
+    readonly chat: number;
+    readonly chat_id: string;
+    readonly first_sequence: number;
+    readonly last_sequence: number;
+    readonly first_at: number;
+    readonly last_at: number;
+    readonly lines: number;
+    readonly tokens: number;
+    readonly medium: string;
+    readonly place: string | null;
+    readonly closed: string | null;
+    readonly ids: string;
+    readonly audience: string;
+    readonly words: string;
+  }
+  const chunkOf = (row: ChunkRow): Chunk => ({
+    n: row.n,
+    chatId: row.chat_id,
+    firstSequence: row.first_sequence,
+    lastSequence: row.last_sequence,
+    firstAt: row.first_at,
+    lastAt: row.last_at,
+    lines: row.lines,
+    medium: row.medium as Medium,
+    ...(row.place ? { place: row.place } : {}),
+    ...(row.closed ? { closed: row.closed as "silence" | "size" } : {}),
+    ids: JSON.parse(row.ids) as string[],
+    audience: JSON.parse(row.audience) as string[],
+  });
+
+  /**
+   * Inside a transaction: final, so its text is indexed and can embed. The
+   * index holds what was said, each message's words as heard, without who said
+   * it: a name in a query would otherwise match every chunk that person speaks
+   * in. Names stay in the text that embeds.
+   */
+  function close(
+    chunk: { readonly n: number; readonly words: string; readonly ids: string },
+    why: "silence" | "size",
+  ): void {
+    closeChunk.run(
+      why,
+      now(),
+      createHash("sha256").update(chunk.words).digest("hex"),
+      chunk.n,
+    );
+    indexChunk.run(
+      chunk.n,
+      (JSON.parse(chunk.ids) as string[])
+        .map((id) => find.get(id) as MessageRow | undefined)
+        .filter((row): row is MessageRow => row !== undefined)
+        .map((row) => heardAs(decode(row).params))
+        .join("\n"),
+    );
+  }
+
+  /** Inside a transaction: a chunk of these lines, oldest first. */
+  function startChunk(
+    chat: number,
+    lines: readonly MessageDelivery[],
+    place: string | undefined,
+  ): void {
+    const audience = [...new Set(lines.flatMap((line) => line.audience))];
+    const n = (
+      addChunk.get(
+        chat,
+        lines[0].sequence,
+        lines.at(-1)!.sequence,
+        lines[0].timestamp,
+        lines.at(-1)!.timestamp,
+        lines.length,
+        lines.reduce((sum, line) => sum + lineCost(line), 0),
+        mediumOf(lines[0].chatId),
+        place ?? null,
+        JSON.stringify(lines.map((line) => line.id)),
+        JSON.stringify(audience.sort()),
+        lines.map(chunkLine).join("\n"),
+      ) as { n: number }
+    ).n;
+    for (const participant of audience) hearChunk.run(participant, n);
+  }
+
+  /**
+   * Inside a transaction: a new message joins its chat's open chunk. A silence
+   * since its last line closes that chunk first, and so does this line taking
+   * it past the size cap; a chunk the cap closed hands its last `CHUNK_OVERLAP`
+   * lines on to the next.
+   */
+  function chunkMessage(
+    chat: number,
+    delivery: MessageDelivery,
+    place: string | undefined,
+  ): void {
+    const open = openChunk.get(chat) as ChunkRow | undefined;
+    if (!open) return startChunk(chat, [delivery], place);
+    const silence =
+      open.medium === "in person" ? silences.inPerson : silences.text;
+    if (delivery.timestamp - open.last_at > silence) {
+      close(open, "silence");
+      return startChunk(chat, [delivery], place);
+    }
+    const cost = lineCost(delivery);
+    const ids = JSON.parse(open.ids) as string[];
+    if (open.tokens + cost > EPISODE_TOKENS) {
+      close(open, "size");
+      // Up to `CHUNK_OVERLAP` of its last lines, as many as fit with this one
+      // under the cap.
+      const shared: MessageDelivery[] = [];
+      let tokens = cost;
+      for (const id of ids.slice(-CHUNK_OVERLAP).reverse()) {
+        const row = find.get(id) as MessageRow | undefined;
+        if (!row) continue;
+        const line = decode(row);
+        if (tokens + lineCost(line) > EPISODE_TOKENS) break;
+        tokens += lineCost(line);
+        shared.unshift(line);
+      }
+      return startChunk(chat, [...shared, delivery], place);
+    }
+    const audience = new Set(JSON.parse(open.audience) as string[]);
+    for (const participant of delivery.audience)
+      if (!audience.has(participant)) {
+        audience.add(participant);
+        hearChunk.run(participant, open.n);
+      }
+    growChunk.run(
+      delivery.sequence,
+      delivery.timestamp,
+      open.lines + 1,
+      open.tokens + cost,
+      place ?? null,
+      JSON.stringify([...ids, delivery.id]),
+      JSON.stringify([...audience].sort()),
+      `${open.words}\n${chunkLine(delivery)}`,
+      open.n,
+    );
+  }
+
+  /** Closes what has been quiet past its silence by `at`. */
+  function closeQuiet(at: number): number {
+    const quiet = quietChunks.all({
+      now: at,
+      inPerson: silences.inPerson,
+      text: silences.text,
+    }) as Array<{ n: number; words: string; ids: string }>;
+    if (quiet.length)
+      transaction(() => {
+        for (const chunk of quiet) close(chunk, "silence");
+      });
+    return quiet.length;
+  }
+
   /** A chat's number, if any message has been saved in it. */
   const numberOf = (chatId: string): number | undefined =>
     (chatNumber.get(chatId) as { n: number } | undefined)?.n;
@@ -609,6 +1083,7 @@ function createStore({
     id: string,
     delivery: MessageDelivery,
     createdAt: number,
+    place?: string,
   ): void {
     const { body, settled } = encode(delivery);
     const existing = find.get(id) as MessageRow | undefined;
@@ -640,6 +1115,7 @@ function createStore({
           participant === delivery.sender ? 1 : 0,
           delivery.timestamp,
         );
+      chunkMessage(chat, delivery, place);
     }
     forgetUnread.run(n);
     for (const agentId of unreadBy(delivery))
@@ -647,6 +1123,37 @@ function createStore({
     if (settled) forgetUnsettled.run(n);
     else markUnsettled.run(n);
   }
+
+  // Chunks are cut from the messages, in order, with the schema and a marker
+  // in one write: a database without the marker (new, or stopped mid-cut), or
+  // whose chunks are gone while messages remain, is cut again from scratch,
+  // its derived indexes and checkpoints cleared first. Vectors stay, kept by
+  // text hash. Places were never saved with messages, so these have none.
+  const built = db
+    .prepare("SELECT 1 FROM chunk_progress WHERE model = '@built'")
+    .get();
+  const lost =
+    !db.prepare("SELECT 1 FROM chunks LIMIT 1").get() &&
+    db.prepare("SELECT 1 FROM messages LIMIT 1").get();
+  if (!built || lost)
+    transaction(() => {
+      db.exec(`DELETE FROM chunks; DELETE FROM chunk_audience;
+        DELETE FROM chunk_progress;
+        INSERT INTO chunk_text (chunk_text) VALUES ('delete-all');`);
+      for (const row of db
+        .prepare(
+          `SELECT ${MESSAGE} FROM ${FROM} ORDER BY m.chat, m.sequence, m.id`,
+        )
+        .iterate() as Iterable<MessageRow>)
+        chunkMessage(
+          (row as MessageRow & { chat: number }).chat,
+          decode(row),
+          undefined,
+        );
+      db.exec(
+        "INSERT INTO chunk_progress (model, through) VALUES ('@built', 1)",
+      );
+    });
 
   db.exec(`PRAGMA user_version = ${VERSION}`);
 
@@ -756,7 +1263,7 @@ function createStore({
       settle(() => {
         opts?.assertCurrent?.();
         transaction(() => {
-          save(key, value, now());
+          save(key, value, now(), opts?.placeId);
         });
       }),
     lastSequence: () => (maxSequence.get() as { n: number }).n,
@@ -818,7 +1325,7 @@ function createStore({
         receivedFrom.all(agentId, chat, n) as unknown as MessageRow[]
       ).map(decode);
     },
-    find: (participant, match, { limit, senders, since, hidden }) =>
+    find: (participant, match, { limit, senders, since, hidden, unchunked }) =>
       (
         matching.all({
           who: participant,
@@ -826,6 +1333,7 @@ function createStore({
           limit,
           senders: senders ? JSON.stringify(senders) : null,
           since: since ?? Number.MIN_SAFE_INTEGER,
+          unchunked: unchunked ? 1 : 0,
           ...hide(hidden),
         }) as unknown as Array<MessageRow & { rank: number }>
       ).map((row) => ({ message: decode(row), score: -row.rank })),
@@ -841,6 +1349,124 @@ function createStore({
             }) as unknown as MessageRow[]
           ).map(decode)
         : [],
+    closeQuiet,
+    lastClosed: (chatId) => {
+      const chat = numberOf(chatId);
+      const row =
+        chat === undefined
+          ? undefined
+          : (newestClosed.get(chat) as ChunkRow | undefined);
+      return row ? chunkOf(row) : undefined;
+    },
+    chunkBefore: ({ chatId, firstSequence }) => {
+      const chat = numberOf(chatId);
+      const row =
+        chat === undefined
+          ? undefined
+          : (closedBefore.get(chat, firstSequence) as ChunkRow | undefined);
+      return row ? chunkOf(row) : undefined;
+    },
+    chunkHolding: ({ chatId, sequence }, options) => {
+      const chat = numberOf(chatId);
+      const row =
+        chat === undefined
+          ? undefined
+          : (holding.get({
+              chat,
+              sequence,
+              open: options?.open ? 1 : 0,
+            }) as ChunkRow | undefined);
+      return row ? chunkOf(row) : undefined;
+    },
+    findChunks: (participant, match, { limit, since, hidden, withoutVector }) =>
+      (
+        matchingChunks.all({
+          who: participant,
+          match,
+          limit,
+          since: since ?? Number.MIN_SAFE_INTEGER,
+          noVector: withoutVector ?? null,
+          ...hide(hidden),
+        }) as unknown as Array<ChunkRow & { rank: number }>
+      ).map((row) => ({ chunk: chunkOf(row), score: -row.rank })),
+    // Brute force over the chunks they heard: a few thousand at most.
+    nearestChunks(participant, model, vectors, { limit, since }) {
+      if (!vectors.length) return [];
+      const rows = vectorsHeard.all({
+        who: participant,
+        model,
+        since: since ?? Number.MIN_SAFE_INTEGER,
+      }) as unknown as Array<ChunkRow & { vector: Uint8Array }>;
+      const heard = rows.map((row) => ({
+        chunk: chunkOf(row),
+        vector: new Float32Array(
+          row.vector.buffer,
+          row.vector.byteOffset,
+          row.vector.byteLength / 4,
+        ),
+      }));
+      return vectors.map((query) =>
+        heard
+          .map(({ chunk, vector }) => ({ chunk, score: cosine(query, vector) }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, limit),
+      );
+    },
+    chunkLines: (participant, chunk) => {
+      const chat = numberOf(chunk.chatId);
+      if (chat === undefined) return [];
+      return (
+        linesOfChunk.all({
+          who: participant,
+          chat,
+          first: chunk.firstSequence,
+          last: chunk.lastSequence,
+        }) as unknown as MessageRow[]
+      ).map(decode);
+    },
+    pendingChunks(model, limit) {
+      const from =
+        (checkpoint.get(model) as { through: number } | undefined)?.through ??
+        0;
+      const rows = closedAfter.all(model, from, limit) as Array<{
+        closed_seq: number;
+        hash: string;
+        words: string;
+        done: string | null;
+      }>;
+      const texts = new Map<string, string>();
+      for (const row of rows)
+        if (row.done === null) texts.set(row.hash, row.words);
+      return {
+        texts: [...texts].map(([hash, text]) => ({ hash, text })),
+        through: rows.at(-1)?.closed_seq ?? from,
+      };
+    },
+    addChunkVectors(model, vectors, through) {
+      transaction(() => {
+        const at = now();
+        for (const { hash, vector } of vectors)
+          addVector.run(
+            hash,
+            model,
+            new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength),
+            at,
+          );
+        setCheckpoint.run(model, through);
+      });
+    },
+    chunkIndexState(model) {
+      const embeddedThrough =
+        (checkpoint.get(model) as { through: number } | undefined)?.through ??
+        0;
+      const pending = oldestPending.get(embeddedThrough) as
+        { closed_at: number } | undefined;
+      return {
+        closed: (lastClose.get() as { n: number }).n,
+        embeddedThrough,
+        ...(pending ? { oldestPendingAt: pending.closed_at } : {}),
+      };
+    },
     around(participant, { id, chatId, sequence }, limit) {
       const chat = numberOf(chatId);
       if (chat === undefined) return { before: [], after: [] };

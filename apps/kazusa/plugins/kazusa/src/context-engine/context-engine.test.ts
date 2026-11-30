@@ -7,7 +7,6 @@ import {
   prepareContext,
   ledgerCutoff,
   renderLedgerRecords,
-  uncovered,
   type ContextEngine,
 } from "./context-engine.ts";
 import type { ChatLine, InboxRow } from "../messaging/messaging.ts";
@@ -272,50 +271,42 @@ describe("Context assembly", () => {
     expect(tail).toContain("Flying_Banana `guest:discord-21iy4g9bqg`");
   });
 
-  it("gives the conversation about the card's room, the stimulus counted, newest lines kept whole", async () => {
-    const lines = Array.from({ length: 200 }, (_, index) =>
+  it("gives the conversation its own room, the stimulus counted, newest lines kept whole", async () => {
+    const lines = Array.from({ length: 400 }, (_, index) =>
       line(
         `line ${index} ${"word ".repeat(10)}`,
         "bob",
-        NOW - (200 - index) * 1_000,
+        NOW - (400 - index) * 1_000,
       ),
     );
     const tailTokens = (result: { messages: readonly unknown[] }) =>
       estimateTokens(
         user(contentOf(result.messages, "The conversation so far")),
       );
-    // No card: the floor.
-    const floor = await assemble({ tail: lines });
-    expect(tailTokens(floor)).toBeLessThanOrEqual(DIALOGUE.tailMinTokens + 20);
-    expect(tailTokens(floor)).toBeGreaterThan(DIALOGUE.tailMinTokens - 50);
-    expect(contentOf(floor.messages, "The conversation")).toContain(
-      "line 199 ",
+    // Its own room, whatever the card.
+    const plain = await assemble({ tail: lines });
+    expect(tailTokens(plain)).toBeLessThanOrEqual(DIALOGUE.tailTokens + 20);
+    expect(tailTokens(plain)).toBeGreaterThan(DIALOGUE.tailTokens - 100);
+    expect(contentOf(plain.messages, "The conversation")).toContain(
+      "line 399 ",
     );
-    expect(contentOf(floor.messages, "The conversation")).not.toContain(
+    expect(contentOf(plain.messages, "The conversation")).not.toContain(
       "line 0 ",
     );
-    // A bigger card, a bigger tail.
     const card = `# Alice\n${"Alice is kind. ".repeat(400)}`;
     const carded = await assemble({ tail: lines, characterPage: card });
-    expect(tailTokens(carded)).toBeGreaterThan(tailTokens(floor) * 2);
-    expect(tailTokens(carded)).toBeLessThanOrEqual(
-      estimateTokens(user(card)) + 20,
-    );
+    expect(tailTokens(carded)).toBe(tailTokens(plain));
     // The stimulus takes its share.
     const prompt = "A long message. ".repeat(300);
-    const prompted = await assemble({
-      tail: lines,
-      characterPage: card,
-      prompt,
-    });
-    expect(tailTokens(prompted)).toBeLessThan(tailTokens(carded));
+    const prompted = await assemble({ tail: lines, prompt });
+    expect(tailTokens(prompted)).toBeLessThan(tailTokens(plain));
     // Contiguous: from some line to the newest, none skipped.
     const shown = [
       ...contentOf(prompted.messages, "The conversation").matchAll(
         /line (\d+) /g,
       ),
     ].map((match) => Number(match[1]));
-    expect(shown.at(-1)).toBe(199);
+    expect(shown.at(-1)).toBe(399);
     expect(shown).toEqual(
       Array.from({ length: shown.length }, (_, index) => shown[0] + index),
     );
@@ -881,10 +872,10 @@ describe("Context assembly", () => {
     );
   });
 
-  it("lets earlier episodes take the tail's lines they cover, and the ones before", async () => {
+  it("tells earlier episodes in On your mind and the open chunk as the tail", async () => {
     const club = "agent:alice:chat:group:club";
     const older = line("Bring the kite Saturday?", "bob", NOW - 50 * 60_000);
-    const covered = line("The red one, promised.", "alice", NOW - 40 * 60_000);
+    const promised = line("The red one, promised.", "alice", NOW - 40 * 60_000);
     const newer = line("Still on for Saturday?", "bob", NOW - 5 * 60_000);
     const elsewhere = line(
       "Club meets at four.",
@@ -895,15 +886,14 @@ describe("Context assembly", () => {
     const earlier = line("Kites are on sale.", "bob", NOW - 26 * 3_600_000);
     const result = await assemble({
       onYourMind: "Bob `bob` (friend): Reliable.",
-      // Yesterday's, and part of the tail: the tail keeps what follows.
-      episodes: [{ lines: [covered] }, { lines: [earlier] }],
-      tail: [older, covered, elsewhere, newer],
+      // Closed chunks come back by relevance; the tail is what follows them.
+      episodes: [{ lines: [older, promised] }, { lines: [earlier] }],
+      tail: [elsewhere, newer],
     });
     const tail = contentOf(result.messages, "The conversation so far");
     expect(tail).toContain("Still on for Saturday?");
     expect(tail).toContain("Club meets at four.");
     expect(tail).not.toContain("Bring the kite Saturday?");
-    expect(tail).not.toContain("The red one, promised.");
     const mind = contentOf(result.messages, "On your mind");
     expect(mind).toMatch(
       /^### On your mind\n\nBob `bob` \(friend\): Reliable\.\n\nWhat comes back to you from your chats:\n\n### chat:direct:bob\n/,
@@ -913,23 +903,13 @@ describe("Context assembly", () => {
     expect(mind.indexOf("Kites are on sale.")).toBeLessThan(
       mind.indexOf("The red one, promised."),
     );
-    // Each line once, in an episode or in the tail.
     const all = result.messages
       .map((message) => JSON.stringify(message))
       .join("");
-    for (const text of [older, covered, newer, elsewhere, earlier].map(
+    for (const text of [older, promised, newer, elsewhere, earlier].map(
       (item) => item.text,
     ))
-      expect(all.split(text).length - 1).toBeLessThanOrEqual(1);
-    expect(uncovered([older, covered, newer], [])).toEqual([
-      older,
-      covered,
-      newer,
-    ]);
-    expect(uncovered([older, covered, newer], [{ lines: [covered] }])).toEqual([
-      newer,
-    ]);
-    expect(uncovered([older, covered], [{ lines: [covered] }])).toEqual([]);
+      expect(all.split(text).length - 1).toBe(1);
   });
 
   it("still accepts the retired records window, and rejects unknown config", () => {

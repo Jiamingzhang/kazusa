@@ -64,10 +64,15 @@ export const DIALOGUE = {
   activityGridHours: 4,
   /** When activities outgrow their room, they are cut back to this share. */
   activityTrimTo: 0.75,
-  /** The chat a turn is about: its last sim hour, at most. */
-  tailHours: 1,
-  /** The tail's budget is the card's size, but never less than this. */
-  tailMinTokens: 500,
+  /**
+   * The chat a turn is about (§4): its open chunk, up to `tailClosedChunks`
+   * closed chunks of the same conversation before it, and its lines from the
+   * last `tailMinutes`, newest first within `tailTokens`, the stimulus counted
+   * in it.
+   */
+  tailClosedChunks: 2,
+  tailMinutes: 10,
+  tailTokens: 2_000,
   /** Other chats: one row each, newest first, at most this many. */
   inboxRows: 8,
   /** A chat stays listed this long after its last message. */
@@ -77,11 +82,17 @@ export const DIALOGUE = {
   /** The last line of a listed chat, cut to about this many tokens. */
   inboxLineTokens: 50,
   /**
-   * Earlier episodes that come to mind (passive recall, §3): from the last
-   * `episodeHours`, half as strong every `episodeHalfLifeHours`, as many as fit
-   * in about `episodeTokens`. The tail drops every line they cover.
+   * Earlier episodes that come to mind (passive recall, §3–4): from the last
+   * `episodeHours`, half as strong every `episodeHalfLifeHours`, at most
+   * `episodeCount` chunks within `episodeTokens`. Never a line the tail shows.
    */
   episodeHours: 72,
   episodeHalfLifeHours: 24,
-  episodeTokens: 1_000,
+  episodeCount: 3,
+  episodeTokens: 1_500,
+  /**
+   * The lines before the stimulus a second query vector carries: the moment in
+   * its context, searched alongside the stimulus alone.
+   */
+  episodeContextLines: 4,
 } as const;

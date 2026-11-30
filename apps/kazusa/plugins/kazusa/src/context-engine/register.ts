@@ -31,7 +31,7 @@ import {
 import { currentBrainRun } from "../perception/run-limits.ts";
 import { pluginSkillLoader } from "./skill-loader.ts";
 import type { ChatLine, InboxRow } from "../messaging/messaging.ts";
-import type { MemoryPrefetch } from "../memory/register.ts";
+import type { EpisodeWithin, MemoryPrefetch } from "../memory/register.ts";
 import { brainRequest, type RetrievalRequest } from "../memory/retrieve.ts";
 import { openTaskStore } from "../taskman/store.ts";
 import { personLabel } from "../person-label.ts";
@@ -50,11 +50,14 @@ interface ContextEngineDeps {
     since: number,
     ownSince: number,
   ) => Promise<readonly InboxRow[]>;
-  /** What they took in of these chats lately (`Messaging.recentLines`). */
+  /**
+   * What they took in of these chats that no closed chunk holds yet
+   * (`Messaging.recentLines`).
+   */
   readonly chatTail?: (
     agentId: string,
     sessionKeys: readonly string[],
-    since: number,
+    now: number,
     except: readonly string[],
   ) => Promise<readonly ChatLine[]>;
   /** The conversations in person they are in now. */
@@ -100,11 +103,7 @@ interface ContextEngineDeps {
       readonly maxTokens?: number;
       readonly rosterLimit?: number;
       readonly exclude?: readonly string[];
-      readonly episodes?: {
-        readonly tokens: number;
-        readonly hours: number;
-        readonly halfLifeHours: number;
-      };
+      readonly episodes?: EpisodeWithin;
     },
   ) => Promise<
     Pick<MemoryPrefetch, "onYourMind" | "episodes" | "roster" | "ids">
@@ -120,21 +119,24 @@ interface TurnSnapshot {
   recordsFrom?: number;
   /** Its section sizes were logged: once a run, at its first build. */
   logged?: boolean;
+  /** How long the memory prefetch took, in real milliseconds. */
+  readonly recallMs?: number;
 }
 
 const HOUR_MS = 3_600_000;
 
 /**
  * What a character's turn shows of their chats, as it was assembled: the chats
- * its tail reads, from `since` on, and the stimuli that woke it. `recall`
- * leaves these out; the scene is frozen at the turn's start, so it is not
- * recomputed while the turn's clock runs on.
+ * its tail reads, the lines it shows of them, and the stimuli that woke it.
+ * Recall, passive or by `recall`, leaves these out; the scene is frozen at the
+ * turn's start, so it is not recomputed while the turn's clock runs on.
  */
 export interface TurnChats {
   readonly sessionKeys: readonly string[];
   /** Stimulus keys (`stimulusKey`). */
   readonly keys: readonly string[];
-  readonly since: number;
+  /** The tail's message ids. */
+  readonly shown: readonly string[];
 }
 
 const TURN_CHATS = Symbol.for("kazusa.turnChats");
@@ -331,19 +333,19 @@ function createContextEngine(
     // The chats this turn is about: what reached them, and where they are
     // talking in person, even when a check-in wakes them.
     const tailChats = [...new Set([...input.sessionKeys, ...inPerson])];
-    const tailSince = now - DIALOGUE.tailHours * HOUR_MS;
+    const tail = tailChats.length
+      ? await (chatTail?.(brainAgentId, tailChats, now, input.keys) ?? [])
+      : [];
     turnChatsByAgent().set(brainAgentId, {
       sessionKeys: tailChats,
       keys: input.keys,
-      since: tailSince,
+      shown: tail.map((line) => line.id),
     });
-    const tail = tailChats.length
-      ? await (chatTail?.(brainAgentId, tailChats, tailSince, input.keys) ?? [])
-      : [];
     const awaiting = rows.flatMap((row) =>
       row.awaiting ? [row.awaiting.sender] : [],
     );
     // One memory search a turn: what comes to mind is about what arrived.
+    const recallStart = performance.now();
     const recollection = await memory?.(
       brainRequest({
         agentId: brainAgentId,
@@ -359,12 +361,17 @@ function createContextEngine(
         // Who is in front of them is in With you already.
         exclude: here,
         episodes: {
+          count: DIALOGUE.episodeCount,
           tokens: DIALOGUE.episodeTokens,
           hours: DIALOGUE.episodeHours,
           halfLifeHours: DIALOGUE.episodeHalfLifeHours,
+          context: tail
+            .slice(-DIALOGUE.episodeContextLines)
+            .map((line) => `${line.senderName}: ${line.text}`),
         },
       },
     );
+    const recallMs = Math.round(performance.now() - recallStart);
     // After memory: Places you know leaves out what On your mind shows.
     const place = await whereabouts?.(brainAgentId, now, prompt, {
       listLimit: chosen.placesLimit,
@@ -433,7 +440,7 @@ function createContextEngine(
       config: turnConfig,
       skillLoader,
     });
-    return { compose, recordsFrom: recordsStart?.from };
+    return { compose, recordsFrom: recordsStart?.from, recallMs };
   }
 
   return {
@@ -545,7 +552,10 @@ function createContextEngine(
         api.logger.info(
           `Context ${brainAgentId}: ${Object.entries(assembled.sections)
             .map(([section, tokens]) => `${section}=${tokens}`)
-            .join(" ")} total=${assembled.estimatedTokens}`,
+            .join(" ")} total=${assembled.estimatedTokens}` +
+            (prepared.recallMs === undefined
+              ? ""
+              : ` recall=${prepared.recallMs}ms`),
         );
       }
       try {

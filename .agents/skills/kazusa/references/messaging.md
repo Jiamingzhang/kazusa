@@ -469,7 +469,7 @@ tail. The same reader brings earlier episodes to mind each turn (passive recall,
   transaction as the message. A database without the table indexes what it holds
   with one `rebuild` when it opens. A connection that has not registered
   `heard_as` (the `sqlite3` shell) can read but not insert messages. `unicode61`
-  does not split CJK text; semantic recall (§4) covers it.
+  does not split CJK text; chunk vectors (below) cover it.
 - **Who may read what.** Every search read joins the reader's own `received` row
   (the audience frozen at the time of the message, their own lines included) and
   leaves out any line with an `unread` row, before it ranks or limits. So a
@@ -489,36 +489,79 @@ tail. The same reader brings earlier episodes to mind each turn (passive recall,
   are interleaved by rank, as the wiki interleaves its lists. Only a query of
   nothing but names finds lines by name alone: mentions, then what they said,
   newest first.
-- **Episodes.** Each ranked line not already in an episode grows into the
-  stretch of its chat around it, a line at a time on each side in turn, up to
-  about 350 tokens as rendered. A side stops at a silence, at a line heard by a
-  different set of people, or at a line the turn already shows. A silence is 15
-  sim minutes face to face (a new conversation) and 12 sim hours in a text chat,
-  where Perception often holds a text until the reader's activity ends, so a
-  request and its answer stay one episode. Windows of a chat that overlap merge.
-  Episodes come best first until about 1,500 tokens in all, however many that
-  is; the keyword floor is the relevance limit until vectors give an absolute
-  one (§4). Each is laid out like the chat tail (`ledgerRenderer`: the reader's
+- **Episodes.** An episode is the chunk a hit is in (below), the lines of it the
+  reader took in, never one the turn shows or another episode already holds. A
+  hit isn't grown into a window or merged with its neighbours: that made
+  episodes of 1,000–1,700 tokens and did no better on the labelled sample
+  (migration §4). Episodes come best first until about 1,500 tokens in all
+  (passive recall: at most 3), skipping one that doesn't fit for the next that
+  does; the keyword floor and the cosine curve (below) stand in for a tuned
+  threshold. Each is laid out like the chat tail (`ledgerRenderer`: the reader's
   address for the chat, day lines, `[id HH:mm] text`, `you` for their own
   lines). Wording is `kazusa-results#recall-*` and `kazusa-deliveries`.
+- **Chunks** ([migration](chat-context-migration.md) §4, `message-database.ts`,
+  `chunks.ts`). Each chat is also cut as it is said into saved chunks, the unit
+  chunk keywords and vectors score: about 350 tokens, closed by a silence (15
+  sim minutes face to face, 1 sim hour in a text chat) or by the size cap, a
+  chunk the cap closed sharing its last 3 lines with the next (a silence shares
+  none: what follows is another conversation). A row keeps its source ids,
+  sequence range, sim times, medium, the huddle's place when known, and the
+  audience frozen as each line was said (`chunk_audience`, for indexed reads of
+  a reader's own). A new message joins its chat's open chunk in the same
+  transaction as its save; `closeQuiet(now)` closes what a silence has ended by
+  sim time (the chat tail and the index call it). Only a closed chunk is final:
+  then its text (`Name: words` per line) enters `chunk_text`, an FTS5 table with
+  the same tokenizer, and it can embed. A database without the chunk tables
+  (new, or lost) cuts what it holds when it opens, in order (16,806 messages in
+  0.4 s); places were never saved with messages, so those chunks have none.
+- **Chunk vectors** (`chunk-index.ts`). In the background, outside any delivery,
+  every couple of seconds: close quiet chunks, then embed every closed chunk
+  after the model's checkpoint (`chunk_progress`, by close order, `closed_seq`)
+  with the world's embedding model (`memory.embedder`), 64 texts a call. Each
+  batch's vectors and the moved checkpoint save in one write, so a failed batch
+  moves nothing and is tried again (the wait doubling from 15 s to 10 min), and
+  a restart resumes where it was. Vectors are kept by text hash and model
+  (`chunk_vectors`), so a rebuilt table or a model switched back costs nothing
+  to embed again. No model: words only.
+- **Chunk ranking** (tuned on two test sets, migration §4). A closed chunk ranks
+  by cosine to the turn's query vectors (`queryVectorsFor`), at most 6 a vector,
+  and only if it stands out on the reader's curve: its cosine at least the mean
+  of every chunk they heard in the window plus 0.75 standard deviations
+  (`CHUNK_CURVE_SPREADS`). The bar follows the register of their chats, where a
+  fixed floor tuned on long role-play scenes cut short plain exchanges. The
+  vector query names who said each stimulus line, as a chunk is embedded
+  (`searchConcerns`; keywords search the words alone, and the wiki's vector
+  search a second vector of the words alone, made in the same request: migration
+  §4). Passive recall searches the moment in its context too: one more vector,
+  the tail's last 4 lines and what was just said (`vectors.extra`, no words of
+  its own). Only when no chunk of theirs has a vector with the model (no
+  provider, or not embedded yet) do closed chunks rank by BM25 over their words
+  instead (each query's own 30% floor; speaker names kept out of that index, so
+  a name doesn't match every chunk its owner speaks in). With vectors, chunk
+  keywords only added noise. Line hits (keywords, names, the people here, as
+  above) only bring up conversations no closed chunk holds yet: another chat's
+  open chunk. Chunks weigh 1 against a line keyword's 1.5. A chunk counts for a
+  reader only if they took in (received and read) at least half its lines: one
+  who joined late or left early would be ranked by words they never heard, and
+  slivers of such chunks cost more room than they found. A chunk the turn shows
+  whole never sets a floor. Per-line vectors are not kept: short lines embed
+  poorly, at about ten times the vectors.
 - **What the turn shows is left out.** The stimuli that woke the turn and the
-  last hour of the turn's chats and huddles, which is what the chat tail draws
-  from, are never returned, so `recall` doesn't spend its room on the question
-  being answered. The context engine records them when it builds the turn
-  (`turnChats`), so a clock that runs on during the turn doesn't move the
-  cutoff. The store leaves them out in the query (`Hidden`), before its
-  candidate limit, so a busy tail can't crowd out older matches.
+  chat tail's lines, for `recall` and passive recall alike, so each line appears
+  at most once. The context engine records the tail's ids when it builds the
+  turn (`turnChats`), so a clock that runs on during the turn doesn't change
+  them. The store leaves them out in the query (`Hidden`), before its candidate
+  limit, so a busy tail can't crowd out older matches.
 - **Passive recall** ([prefetch](memory.md#72-retrieval-prefetch)). The brain
   prefetch searches with the wiki's concerns (`searchTexts`: what was said in
   each chat, the activity, today's plans), each on its own, the lists
   interleaved. Seeds (people here, the place, senders, by id as they send) lift
   lines that also match a concern's words, weighed as the wiki weighs seeds; on
-  their own they would only bring up whatever was said last. `find` and `sentBy`
-  read only the last 72 sim hours, and an episode stops at that edge. Each
-  line's fused score halves every 24 sim hours of age. Episodes fill about 1,000
-  tokens, chosen best first and shown in the order they happened. Only the
-  stimuli are left out (`Hidden` with no chats): the tail drops what the
-  episodes cover instead
+  their own they would only bring up whatever was said last. `find`, `sentBy`
+  and the chunk reads take only the last 72 sim hours, and an episode stops at
+  that edge. Each line's or chunk's fused score halves every 24 sim hours of
+  age. At most 3 episodes (`DIALOGUE.episodeCount`), chosen best first and shown
+  in the order they happened
   ([context assembly](context_engine.md#selection-and-token-budgets)).
 
 ## Tool and delivery lifecycle

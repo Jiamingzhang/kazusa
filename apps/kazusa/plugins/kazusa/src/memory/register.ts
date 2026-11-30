@@ -48,7 +48,7 @@ import {
 } from "./sleep.ts";
 import {
   embedPending,
-  embedQuery,
+  embedQueries,
   openAiEmbedder,
   type Embedder,
 } from "./embeddings.ts";
@@ -84,7 +84,7 @@ import { renderEntity, renderOnYourMind, renderRoster } from "./render.ts";
 import {
   mentionsIn,
   retrieve,
-  searchTexts,
+  searchConcerns,
   type RetrievalRequest,
 } from "./retrieve.ts";
 import {
@@ -178,16 +178,19 @@ export function queryVectorStats(): Omit<QueryVectorCache, "entries"> & {
 }
 
 /**
- * One embedding per model and text, shared for two minutes: a turn reuses one
- * Perception started at handoff. Expired and least recent entries leave; a
- * failed one leaves at once, so the next asks again.
+ * One embedding per model and text, shared for two minutes: a turn reuses what
+ * Perception started at handoff. The texts not kept yet are embedded together,
+ * in one request (`embed`). Expired and least recent entries leave; a failed
+ * one leaves at once, so the next asks again.
  */
-export async function queryVectorFor(
-  embedder: Pick<Embedder, "model">,
-  text: string,
+export function queryVectorsFor(
+  embedder: Pick<Embedder, "model"> & { readonly vectors?: string },
+  texts: readonly string[],
   warming: boolean,
-  embed: (text: string) => Promise<Float32Array | undefined>,
-): Promise<Float32Array | undefined> {
+  embed: (
+    texts: readonly string[],
+  ) => Promise<ReadonlyArray<Float32Array | undefined>>,
+): Promise<Array<Float32Array | undefined>> {
   const cache = queryVectorCache();
   const now = Date.now();
   for (const [key, entry] of cache.entries) {
@@ -195,30 +198,71 @@ export async function queryVectorFor(
     if (entry.unused) cache.wasted += 1;
     cache.entries.delete(key);
   }
-  const key = `${embedder.model}\u0000${text}`;
-  const found = cache.entries.get(key);
-  if (found) {
+  // By the key its vectors are kept under: two endpoints can share a model
+  // name and not their vectors.
+  const keyOf = (text: string) =>
+    `${embedder.vectors ?? embedder.model}\u0000${text}`;
+  const vectors = new Map<string, Promise<Float32Array | undefined>>();
+  const missing: string[] = [];
+  for (const text of new Set(texts)) {
+    const found = cache.entries.get(keyOf(text));
+    if (!found) {
+      missing.push(text);
+      continue;
+    }
     if (!warming) {
       if (found.unused) cache.hits += 1;
       found.unused = false;
     }
-    return found.vector;
+    vectors.set(text, found.vector);
   }
-  if (warming) cache.warmed += 1;
-  else cache.misses += 1;
-  const vector = embed(text);
-  const entry = { at: now, vector, unused: warming };
-  cache.entries.set(key, entry);
-  void vector.then((value) => {
-    if (!value && cache.entries.get(key) === entry) cache.entries.delete(key);
-  });
+  if (missing.length) {
+    if (warming) cache.warmed += missing.length;
+    else cache.misses += missing.length;
+    const batch = embed(missing).catch(() => []);
+    missing.forEach((text, i) => {
+      const key = keyOf(text);
+      const vector = batch.then((embedded) => embedded[i]);
+      const entry = { at: now, vector, unused: warming };
+      cache.entries.set(key, entry);
+      vectors.set(text, vector);
+      void vector.then((value) => {
+        if (!value && cache.entries.get(key) === entry)
+          cache.entries.delete(key);
+      });
+    });
+  }
   while (cache.entries.size > QUERY_VECTOR_LIMIT) {
     const [oldest, first] = cache.entries.entries().next().value!;
     if (first.unused) cache.wasted += 1;
     cache.entries.delete(oldest);
   }
-  return vector;
+  return Promise.all(texts.map((text) => vectors.get(text)!));
 }
+
+/** The vectors that came back. */
+const present = (
+  vectors: ReadonlyArray<Float32Array | undefined>,
+): Float32Array[] =>
+  vectors.filter((vector): vector is Float32Array => Boolean(vector));
+
+/** What passive recall brings back, and from what. */
+export interface EpisodeWithin {
+  /** At most this many episodes within `tokens`. */
+  readonly count: number;
+  readonly tokens: number;
+  /** From the last `hours`, half as strong every `halfLifeHours`. */
+  readonly hours: number;
+  readonly halfLifeHours: number;
+  /**
+   * The lines before the stimulus (`Name: text`): the moment in its context is
+   * searched by vector too, alongside the stimulus alone.
+   */
+  readonly context?: readonly string[];
+}
+
+/** An embedder and the key its vectors are kept under (`vectors`). */
+export type ChunkEmbedder = Embedder & { readonly vectors: string };
 
 export interface MemoryService {
   /** Public display name for a wiki link; never returns page contents. */
@@ -240,13 +284,14 @@ export interface MemoryService {
        * Earlier episodes come to mind too (passive recall): from the last
        * `hours`, half as strong every `halfLifeHours`, within `tokens`.
        */
-      readonly episodes?: {
-        readonly tokens: number;
-        readonly hours: number;
-        readonly halfLifeHours: number;
-      };
+      readonly episodes?: EpisodeWithin;
     },
   ) => Promise<MemoryPrefetch>;
+  /**
+   * The chosen embedding model, with the key its vectors are kept under, or
+   * none: what saved chat chunks embed with.
+   */
+  readonly embedder: () => Promise<ChunkEmbedder | undefined>;
   /** They did something with these at `at`: familiarity (`familiarity.ts`). */
   readonly use: FamiliarityService["use"];
   /** How familiar each person and place is to them now, by page id. */
@@ -342,14 +387,13 @@ export function registerMemory(
     /** Location registers later; it edits place pages so the map holds. */
     readonly places?: { current?: PlaceEdits };
     /**
-     * What a character took in of their chats (Messaging): for `recall`,
-     * leaving out what the turn shows; `passive`, leaving out only its stimuli,
-     * since the chat tail gives way to what comes to mind.
+     * What a character took in of their chats (Messaging), leaving out what the
+     * turn shows, within `budget` tokens.
      */
     readonly episodes?: (
       agentId: string,
       query: Omit<EpisodeQuery, "hidden">,
-      options?: { readonly passive?: boolean; readonly budget?: number },
+      options?: { readonly budget?: number },
     ) => readonly Episode[];
   },
 ): MemoryService {
@@ -389,23 +433,50 @@ export function registerMemory(
     fillIn: () => embedInBackground(),
   });
   /** The chosen model, asked for per use: a key or a switch applies at once. */
-  const currentEmbedder = async (): Promise<Embedder | undefined> => {
+  const currentEmbedder = async (): Promise<ChunkEmbedder | undefined> => {
     const choice = await models.current().catch((error: unknown) => {
       warn(`Memory: keywords only, no embedding choice: ${String(error)}`);
       return undefined;
     });
     if (!choice || !models.usable(choice)) return undefined;
     index.useVectors(choice.vectors);
-    return openAiEmbedder({
-      baseUrl: choice.baseUrl,
-      model: choice.model,
-      apiKey: async () =>
-        (
-          await api.runtime.modelAuth.resolveApiKeyForProvider({
-            provider: choice.provider,
-          })
-        ).apiKey,
-    });
+    return {
+      ...openAiEmbedder({
+        baseUrl: choice.baseUrl,
+        model: choice.model,
+        apiKey: async () =>
+          (
+            await api.runtime.modelAuth.resolveApiKeyForProvider({
+              provider: choice.provider,
+            })
+          ).apiKey,
+      }),
+      vectors: choice.vectors,
+    };
+  };
+  /**
+   * The texts' query embeddings, in order, and the key they compare under:
+   * those not kept yet in one request (`queryVectorsFor`); none without a
+   * model.
+   */
+  const queryVectors = async (
+    texts: readonly string[],
+    warming = false,
+  ): Promise<
+    | {
+        readonly model: string;
+        readonly vectors: ReadonlyArray<Float32Array | undefined>;
+      }
+    | undefined
+  > => {
+    const embedder = await currentEmbedder();
+    if (!embedder) return undefined;
+    return {
+      model: embedder.vectors,
+      vectors: await queryVectorsFor(embedder, texts, warming, (missing) =>
+        embedQueries(embedder, missing, warn),
+      ),
+    };
   };
   /** One background embed at a time; a turn never waits for it. */
   let embedding = false;
@@ -421,23 +492,28 @@ export function registerMemory(
         embedding = false;
       });
   }
+  /**
+   * The query texts a turn embeds, in one request: each concern as chat chunks
+   * are embedded (who said each line) for the chats, and as its words alone for
+   * the wiki, whose pages have no speakers (memory.md §7.2); then `more`.
+   */
+  const queryTexts = (
+    concerns: ReturnType<typeof searchConcerns>,
+    more: readonly string[] = [],
+  ): string[] => [
+    ...concerns.map((concern) => concern.named),
+    ...concerns.map((concern) => concern.text),
+    ...more,
+  ];
+  /** The request with its concerns' vectors for the wiki: their words alone. */
   const withVector = async (
     request: RetrievalRequest,
-    warming = false,
   ): Promise<RetrievalRequest> => {
-    const embedder = await currentEmbedder();
-    const queryVectors = embedder
-      ? (
-          await Promise.all(
-            searchTexts(request).map((query) =>
-              queryVectorFor(embedder, query, warming, (text) =>
-                embedQuery(embedder, text, warn),
-              ),
-            ),
-          )
-        ).filter((vector): vector is Float32Array => Boolean(vector))
-      : [];
-    return queryVectors.length ? { ...request, queryVectors } : request;
+    const embedded = await queryVectors(
+      searchConcerns(request).map((concern) => concern.text),
+    );
+    const found = present(embedded?.vectors ?? []);
+    return found.length ? { ...request, queryVectors: found } : request;
   };
 
   const changesSince = (
@@ -593,11 +669,13 @@ export function registerMemory(
    */
   const passiveEpisodes = async (
     request: RetrievalRequest,
-    within: { tokens: number; hours: number; halfLifeHours: number },
+    within: EpisodeWithin,
+    concerns: ReturnType<typeof searchConcerns>,
+    vectors: EpisodeQuery["vectors"],
   ): Promise<readonly Episode[]> => {
     if (!deps.episodes) return [];
     const { agentId } = request;
-    const searched = searchTexts(request);
+    const searched = concerns.map((concern) => concern.text);
     const named = [
       ...new Set([
         ...mentionsIn(searched.join("\n"), index.personal(agentId).values()),
@@ -620,26 +698,59 @@ export function registerMemory(
           since: request.now - within.hours * 3_600_000,
           halfLifeMs: within.halfLifeHours * 3_600_000,
         },
+        ...(vectors ? { vectors } : {}),
+        limits: { maxEpisodes: within.count },
       },
-      { passive: true, budget: within.tokens },
+      { budget: within.tokens },
     );
   };
 
   const service: MemoryService = {
     sleep,
     warm: (request) => {
-      void withVector(
-        { ...request, plans: plansFor(request.agentId, request.now) },
-        true,
-      ).catch((error: unknown) => {
-        warn(`Memory: could not start an embedding early: ${String(error)}`);
-      });
+      const planned = {
+        ...request,
+        plans: plansFor(request.agentId, request.now),
+      };
+      void queryVectors(queryTexts(searchConcerns(planned)), true).catch(
+        (error: unknown) => {
+          warn(`Memory: could not start an embedding early: ${String(error)}`);
+        },
+      );
     },
     prefetch: async (request, options) => {
-      const plans = plansFor(request.agentId, request.now);
+      const planned = {
+        ...request,
+        plans: plansFor(request.agentId, request.now),
+      };
+      // What the turn searches by vector, in one request (none of it again
+      // if warm asked already): each concern for the chats and for the wiki
+      // (`queryTexts`), and for the chats the moment in its context: the
+      // lines before it, then what was said.
+      const concerns = searchConcerns(planned);
+      const spoken = concerns.map((concern) => concern.named);
+      const context = options?.episodes?.context?.length
+        ? [[...options.episodes.context, spoken[0] ?? ""].join("\n")]
+        : [];
+      const [embedded, familiar] = await Promise.all([
+        queryVectors(queryTexts(concerns, context)),
+        familiarTo(request.agentId, request.now),
+      ]);
+      const count = concerns.length;
+      const byText = embedded?.vectors.slice(0, count) ?? [];
+      const words = present(embedded?.vectors.slice(count, 2 * count) ?? []);
+      const extra = present(embedded?.vectors.slice(2 * count) ?? []);
+      const vectors =
+        embedded && (byText.some(Boolean) || extra.length)
+          ? {
+              model: embedded.model,
+              byText,
+              ...(extra.length ? { extra } : {}),
+            }
+          : undefined;
       // Earlier episodes, alongside the wiki and on the same concerns.
       const recalled = options?.episodes
-        ? passiveEpisodes({ ...request, plans }, options.episodes).catch(
+        ? passiveEpisodes(planned, options.episodes, concerns, vectors).catch(
             (error: unknown) => {
               warn(
                 `Memory: could not recall ${request.agentId}'s chats: ${String(error)}`,
@@ -648,11 +759,11 @@ export function registerMemory(
             },
           )
         : Promise.resolve([]);
-      const familiar = await familiarTo(request.agentId, request.now);
-      const entities = retrieve(
-        index,
-        await withVector({ ...request, plans, familiarity: familiar }),
-      );
+      const entities = retrieve(index, {
+        ...planned,
+        familiarity: familiar,
+        ...(words.length ? { queryVectors: words } : {}),
+      });
       embedInBackground(request.agentId);
       const episodes = await recalled;
       const { text, ids } = renderOnYourMind(entities, {
@@ -679,6 +790,7 @@ export function registerMemory(
       const id = world.resolve(reference);
       return id ? world.pages.get(id)?.name : undefined;
     },
+    embedder: currentEmbedder,
     use: familiarity.use,
     familiarity: familiarTo,
     placeChanges: (agentId, placeId, now) =>
@@ -800,10 +912,18 @@ export function registerMemory(
     async execute(_id: string, input: unknown) {
       const agentId = toolAgent(context);
       const { query } = z.object({ query: z.string().min(1) }).parse(input);
-      const found = retrieve(
-        index,
-        await withVector({ agentId, stimulus: query, now: deps.clock.time() }),
-      )
+      // One embedding for both searches: a timed-out one isn't asked again.
+      const embedded = await queryVectors([query]);
+      const queryVector = embedded?.vectors[0];
+      const vectors = queryVector
+        ? { model: embedded.model, byText: [queryVector] }
+        : undefined;
+      const found = retrieve(index, {
+        agentId,
+        stimulus: query,
+        now: deps.clock.time(),
+        ...(queryVector ? { queryVectors: [queryVector] } : {}),
+      })
         .filter((entity) =>
           entity.signals.some(
             (s) => s === "mention" || s === "keyword" || s === "semantic",
@@ -832,7 +952,11 @@ export function registerMemory(
         ],
       }));
       const episodes =
-        deps.episodes?.(agentId, { texts: [query], entities }) ?? [];
+        deps.episodes?.(agentId, {
+          texts: [query],
+          entities,
+          ...(vectors ? { vectors } : {}),
+        }) ?? [];
       const said = (ref: string, values: Record<string, string> = {}) =>
         text(`kazusa-results#${ref}`, values, { agentId });
       const render = ledgerRenderer((section) =>

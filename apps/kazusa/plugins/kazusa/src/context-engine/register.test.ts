@@ -258,9 +258,11 @@ describe("Native context-engine registration", () => {
         rosterLimit: 20,
         exclude: ["bob", "club_room"],
         episodes: {
+          count: DIALOGUE.episodeCount,
           tokens: DIALOGUE.episodeTokens,
           hours: 72,
           halfLifeHours: 24,
+          context: [],
         },
       },
     );
@@ -616,17 +618,17 @@ describe("Native context-engine registration", () => {
     expect(chatTail).toHaveBeenCalledWith(
       "alice",
       ["agent:alice:chat:direct:bob", "agent:alice:chat:huddle:club-1"],
-      SIM_TIME - 3_600_000,
+      SIM_TIME,
       [handed],
     );
-    // recall leaves out what the turn shows, as it was when the turn began.
+    // Recall leaves out what the turn shows, as it was when the turn began.
     expect(turnChats("alice")).toEqual({
       sessionKeys: [
         "agent:alice:chat:direct:bob",
         "agent:alice:chat:huddle:club-1",
       ],
       keys: [handed],
-      since: SIM_TIME - 3_600_000,
+      shown: ["m1"],
     });
     expect(inbox).toHaveBeenCalledWith(
       "alice",
@@ -675,7 +677,7 @@ describe("Native context-engine registration", () => {
     await engine.assemble(brain);
     expect(info).toHaveBeenCalledTimes(1);
     expect(info.mock.calls[0][0]).toMatch(
-      /^Context alice: system=\d+ memory=\d+ activities=\d+ inbox=\d+ tail=\d+ situation=\d+ mind=\d+ turn=\d+ total=\d+$/,
+      /^Context alice: system=\d+ memory=\d+ activities=\d+ inbox=\d+ tail=\d+ situation=\d+ mind=\d+ turn=\d+ total=\d+ recall=\d+ms$/,
     );
   });
 
