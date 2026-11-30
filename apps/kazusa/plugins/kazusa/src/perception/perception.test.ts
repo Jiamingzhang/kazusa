@@ -3,6 +3,7 @@ type BackgroundWork = <T>(run: () => Promise<T>) => Promise<T>;
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { stimulusKey } from "../stimulus.ts";
+import { bundledSkillText } from "../skill-text.ts";
 import type { DecisionContextRequest } from "../context-engine/decision-context.ts";
 import {
   assembleDecisionBatch,
@@ -52,6 +53,7 @@ type SetupOptions = Partial<PerceptionConfig> & {
   onstage?: PerceptionDeps["onstage"];
   played?: PerceptionDeps["played"];
   realtime?: PerceptionDeps["realtime"];
+  inCompany?: PerceptionDeps["inCompany"];
   systemAgentId?: string;
 };
 
@@ -121,6 +123,7 @@ function setup(options: SetupOptions = {}) {
     onstage,
     played,
     realtime,
+    inCompany,
     systemAgentId,
     ...configOptions
   } = options;
@@ -190,6 +193,7 @@ function setup(options: SetupOptions = {}) {
     ...(onstage ? { onstage } : {}),
     ...(played ? { played } : {}),
     ...(realtime ? { realtime } : {}),
+    ...(inCompany ? { inCompany } : {}),
     api: {
       lifecycle: { runInBackgroundContext: backgroundWork },
       runtime: {
@@ -2507,6 +2511,131 @@ describe("Human reply timing and task boundaries", () => {
     expect(h.deliveries[0].ids).toEqual(["next-run"]);
   });
 
+  it("says what to do about what reached them, before the closing reminder", async () => {
+    const h = setup({ assembleDecisionContext });
+    h.evaluateDecision.mockResolvedValue(answer("WAKE"));
+    await h.router.receive("alice", stimulus("text", "alice", "Free later?"));
+    const { message, guidance } = h.deliveries[0];
+    expect(guidance).toEqual(["task-lifecycle"]);
+    expect(message.indexOf("Free later?")).toBeLessThan(
+      message.indexOf("# What Next?"),
+    );
+    expect(message.indexOf("# What Next?")).toBeLessThan(
+      message.indexOf("(Respond as yourself"),
+    );
+    // The skill's body, never its frontmatter or a marker.
+    expect(message).not.toMatch(/user-invocable|kazusa:skill/);
+  });
+
+  it("gives the brain slot back when a new turn can't be saved", async () => {
+    const h = setup({ assembleDecisionContext, maxConcurrentBrains: 1 });
+    const slots = new BrainSlots();
+    const states = new Map<string, PerceptionState>();
+    const router = h.restart({
+      slots,
+      stateStore: {
+        lookup: async (key: string) => structuredClone(states.get(key)),
+        // Only the save that reserves a turn fails.
+        register: async (key: string, value: PerceptionState) => {
+          if (value.deliveries?.length) throw new Error("disk full");
+          states.set(key, structuredClone(value));
+        },
+        entries: async () => [],
+      },
+    });
+    h.evaluateDecision.mockResolvedValue(answer("WAKE"));
+    await router.receive("alice", stimulus("text")).catch(() => {});
+    expect(h.deliveries).toHaveLength(0);
+    // The one slot is free for someone else.
+    expect(slots.acquire("bob", 1, () => {})).toBe(true);
+  });
+
+  it("gives the brain slot back when a new turn's message can't be written", async () => {
+    const h = setup({ assembleDecisionContext, maxConcurrentBrains: 1 });
+    const slots = new BrainSlots();
+    const text = bundledSkillText();
+    const router = h.restart({
+      slots,
+      text: Object.assign(
+        (...args: Parameters<typeof text>) => {
+          if (args[0] === "kazusa-deliveries#before-replying")
+            throw new Error("No skill has the section");
+          return text(...args);
+        },
+        { maybe: text.maybe, body: text.body },
+      ),
+    });
+    h.evaluateDecision.mockResolvedValue(answer("WAKE"));
+    await router.receive("alice", stimulus("text")).catch(() => {});
+    expect(h.deliveries).toHaveLength(0);
+    expect(slots.acquire("bob", 1, () => {})).toBe(true);
+  });
+
+  it("still hands over the turn when its guidance can't be read", async () => {
+    const h = setup({ assembleDecisionContext });
+    const text = bundledSkillText();
+    const router = h.restart({
+      text: Object.assign((...args: Parameters<typeof text>) => text(...args), {
+        maybe: text.maybe,
+        body: () => {
+          throw new Error("No skill named task-lifecycle");
+        },
+      }),
+    });
+    h.evaluateDecision.mockResolvedValue(answer("WAKE"));
+    await router.receive("alice", stimulus("text", "alice", "Free later?"));
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.deliveries[0].guidance).toBeUndefined();
+    expect(h.deliveries[0].message).toContain("Free later?");
+  });
+
+  it("chooses guidance from their state: busy with an activity, and in company", async () => {
+    const h = setup({ assembleDecisionContext, inCompany: async () => true });
+    h.tasks.set("alice", study());
+    h.evaluateDecision.mockResolvedValue(answer("WAKE"));
+    await h.router.receive("alice", stimulus("text"));
+    const { message, guidance } = h.deliveries[0];
+    expect(guidance).toEqual(["task-interrupt", "in-person"]);
+    expect(message).toContain("# Something Reached You");
+    expect(message).toContain("# Face to Face");
+    expect(message).not.toContain("# What Next?");
+  });
+
+  it("gives a steer only the guidance its turn lacks, and says what the turn was handed", async () => {
+    let company = false;
+    const h = setup({
+      assembleDecisionContext,
+      inCompany: async () => company,
+    });
+    h.evaluateDecision.mockResolvedValue(answer("WAKE"));
+    await h.router.receive("alice", stimulus("first"));
+    expect(h.deliveries[0].guidance).toEqual(["task-lifecycle"]);
+    expect(await h.router.runInput("alice")).toEqual({
+      keys: [stimulusKey(stimulus("first"))],
+      sessionKeys: ["agent:alice:chat:direct:bob"],
+    });
+
+    h.evaluateDecision.mockResolvedValue(answer("STEER"));
+    await h.router.receive("alice", stimulus("second"));
+    expect(h.deliveries[1].mode).toBe("steer");
+    expect(h.deliveries[1].guidance).toBeUndefined();
+    expect(h.deliveries[1].message).not.toContain("# What Next?");
+
+    company = true;
+    await h.router.receive("alice", stimulus("third"));
+    expect(h.deliveries[2].guidance).toEqual(["in-person"]);
+    expect(h.deliveries[2].message).toContain("# Face to Face");
+    expect((await h.router.runInput("alice")).keys).toEqual(
+      ["first", "second", "third"].map((id) => stimulusKey(stimulus(id))),
+    );
+
+    await h.router.ended("alice", "external", false);
+    expect(await h.router.runInput("alice")).toEqual({
+      keys: [],
+      sessionKeys: [],
+    });
+  });
+
   it("defers a message until the activity ends and delivers it with the check-in", async () => {
     const h = setup({ assembleDecisionContext });
     h.tasks.set("alice", study());
@@ -2794,7 +2923,7 @@ describe("Human reply timing and task boundaries", () => {
     expect(speech.interrupt).toHaveBeenCalledOnce();
     // Live, runs hit their model-call limit with the handed-back lines unread.
     await h.router.thinking("alice");
-    speech.current.mockReturnValue(undefined as never);
+    speech.current.mockReturnValue(undefined);
     await h.router.ended("alice", "busy", false);
     expect(h.deliveries.at(-1)).toMatchObject({
       mode: "followup",
