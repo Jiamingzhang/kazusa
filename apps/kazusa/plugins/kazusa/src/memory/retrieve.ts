@@ -1,3 +1,4 @@
+import type { PageLink } from "../messaging/episodes.ts";
 import { DEPTHS, type Depth, type Knowledge } from "./knowledge.ts";
 import { personalScope, type MemoryIndex, type SearchHit } from "./index.ts";
 import { NAME_LIKE_WORDS, searchWords, STOPWORDS } from "./index.ts";
@@ -28,6 +29,13 @@ export interface RetrievalRequest {
   readonly queryVectors?: readonly Float32Array[];
   /** Sim time, for what counts as recent. */
   readonly now: number;
+  /**
+   * Texts that came to mind with this (recalled chat episodes, §6): the pages
+   * they name come up too, one hop, as a signal of their own.
+   */
+  readonly recalled?: readonly string[];
+  /** What a named thing's own text brings to mind (§6; on by default). */
+  readonly associations?: boolean;
 }
 
 export type Signal =
@@ -38,7 +46,9 @@ export type Signal =
   | "news"
   | "graph"
   | "salience"
-  | "familiarity";
+  | "familiarity"
+  /** Named in a conversation that came to mind with it (§6). */
+  | "episode";
 
 /** A personal page and the world page with one id, as one thing they know. */
 export interface Entity {
@@ -50,6 +60,11 @@ export interface Entity {
   readonly score: number;
   /** The text that brought it up, when it isn't already its lead. */
   readonly matched?: string;
+  /**
+   * Every passage of it the cues reached, by keyword or vector (§6): what of it
+   * bears on the moment.
+   */
+  readonly reached?: readonly string[];
   /** Dated world events they have seen or heard, newest first. */
   readonly history: readonly HistoryLine[];
   /** A person's groups that they know well enough to know who is in them. */
@@ -63,6 +78,7 @@ export const WEIGHTS: Readonly<Record<Signal, number>> = {
   semantic: 1.5,
   news: 1,
   graph: 1,
+  episode: 1,
   salience: 0.5,
   familiarity: 0.5,
 };
@@ -122,6 +138,14 @@ function namesOf(page: Page): Array<{ name: string; capitalized: boolean }> {
   }
   return names;
 }
+
+/**
+ * Every name a page answers to, as `mentionsIn` reads them: for a search that
+ * finds the text first and checks it with `mentionsIn` after.
+ */
+export const pageNames = (page: Page): string[] => [
+  ...new Set(namesOf(page).map(({ name }) => name)),
+];
 
 /** Who and what this text names, most mentions first. */
 export function mentionsIn(text: string, candidates: Iterable<Page>): string[] {
@@ -287,19 +311,36 @@ const notesByDate = (page: Page): Note[] =>
 
 const stripPlayerPrefix = (id: string): string => id.replace(/^user:/, "");
 
+/** What one character can know of the wiki, as every signal checks it. */
+export interface Sight {
+  /** How well they know a page, by id. */
+  readonly knowledgeOf: (id: string) => Knowledge;
+  /** A dated line of a world page's history they have seen or heard of. */
+  readonly heardOf: (pageId: string, line: HistoryLine) => boolean;
+  /** A page that may come to their mind: their own, or one they know of. */
+  readonly eligible: (id: string) => boolean;
+  /** A passage their depth lets them read. */
+  readonly visible: (hit: SearchHit) => boolean;
+  /**
+   * The pages they can name, by id: every eligible world page, and their own
+   * under their own name and the world's alike.
+   */
+  readonly candidates: ReadonlyMap<string, Page>;
+}
+
 /**
- * Prefetch (memory.md §7.2): deterministic, no model, no tool. Every signal
- * only ever sees what this character could know.
+ * What a character can know of the wiki (memory.md §7.2): which pages, which
+ * passages of them by depth, and which dated lines. Every hop of a recall,
+ * through the wiki or from a page to their chats, asks this.
  */
-export function retrieve(
+export function sightOf(
   index: MemoryIndex,
-  request: RetrievalRequest,
-): Entity[] {
+  request: Pick<RetrievalRequest, "agentId" | "contact" | "now">,
+): Sight {
   const { agentId } = request;
   const world = index.world();
   const personal = index.personal(agentId);
   const scope = personalScope(agentId);
-
   const contact = new Set((request.contact ?? []).map(stripPlayerPrefix));
   const knowledgeOf = (id: string): Knowledge => {
     const known = world.depth(agentId, id, personal.has(id));
@@ -319,19 +360,26 @@ export function retrieve(
     id !== agentId &&
     (personal.has(id) ||
       (world.pages.has(id) && knowledgeOf(id).depth !== "none"));
-  const pageOf = (id: string): Page | undefined =>
-    personal.get(id) ?? world.pages.get(id);
-
-  const lists = new Map<Signal, string[]>();
-  const matched = new Map<string, string>();
-
-  lists.set(
-    "seed",
-    [...new Set((request.seeds ?? []).map(stripPlayerPrefix))].filter(
-      (id) => pageOf(id) && eligible(id),
-    ),
-  );
-
+  // Keywords and vectors: only passages this character's depth lets them
+  // read.
+  const visible = (hit: SearchHit): boolean => {
+    if (hit.scope === scope) return true;
+    if (hit.pageId === agentId) return false;
+    if (hit.layer === "H")
+      return heardOf(hit.pageId, {
+        date: hit.date ?? "",
+        news: hit.news ?? false,
+        text: hit.text,
+      });
+    const depth = knowledgeOf(hit.pageId).depth;
+    const needed: Depth =
+      hit.layer === "L0"
+        ? "heard of"
+        : hit.layer === "L1"
+          ? "familiar"
+          : "intimate";
+    return DEPTHS.indexOf(depth) >= DEPTHS.indexOf(needed);
+  };
   const candidates = new Map<string, Page>();
   for (const page of world.pages.values()) {
     if (eligible(page.id)) candidates.set(page.id, page);
@@ -355,6 +403,86 @@ export function retrieve(
         : page,
     );
   }
+  return { knowledgeOf, heardOf, eligible, visible, candidates };
+}
+
+/**
+ * The pages `text` names that a character can see, as passive recall follows
+ * them to their chats (chat-context-migration.md §5): not their own page, not a
+ * day, not `skip`; each with its names and the vectors of only the passages
+ * their depth lets them read. A page they don't know, or someone else's own
+ * page, is never one: this hop asks the wiki's eligibility, the next the chat
+ * store's who heard what.
+ */
+export function linkedPages(
+  index: MemoryIndex,
+  request: Pick<RetrievalRequest, "agentId" | "contact" | "now">,
+  text: string,
+  skip: ReadonlySet<string> = new Set(),
+): PageLink[] {
+  const sight = sightOf(index, request);
+  return mentionsIn(text, sight.candidates.values())
+    .filter((id) => !skip.has(id) && sight.eligible(id))
+    .flatMap((id) => {
+      const page = sight.candidates.get(id)!;
+      if (page.kind === "day") return [];
+      // What the page is (its name, summary and lead), not each note or
+      // section: those are moments of their own, and every one of them
+      // linking on its own curve brought unrelated chats (§6).
+      const vectors = index
+        .passages(request.agentId, id)
+        .filter(
+          (passage) =>
+            (passage.layer === "L0" || passage.layer === "L1") &&
+            sight.visible(passage),
+        )
+        .flatMap((passage) => (passage.vector ? [passage.vector] : []));
+      return [
+        {
+          id,
+          names: pageNames(page),
+          mentions: (words: string) => mentionsIn(words, [page]).includes(id),
+          ...(vectors.length ? { vectors } : {}),
+        },
+      ];
+    });
+}
+
+/**
+ * Prefetch (memory.md §7.2): deterministic, no model, no tool. Every signal
+ * only ever sees what this character could know.
+ */
+export function retrieve(
+  index: MemoryIndex,
+  request: RetrievalRequest,
+): Entity[] {
+  const { agentId } = request;
+  const world = index.world();
+  const personal = index.personal(agentId);
+  const { knowledgeOf, heardOf, eligible, visible, candidates } = sightOf(
+    index,
+    request,
+  );
+  const scope = personalScope(agentId);
+  const pageOf = (id: string): Page | undefined =>
+    personal.get(id) ?? world.pages.get(id);
+
+  const lists = new Map<Signal, string[]>();
+  const matched = new Map<string, string>();
+  const reached = new Map<string, Set<string>>();
+  const reach = (pageId: string, text: string): void => {
+    (reached.get(pageId) ?? reached.set(pageId, new Set()).get(pageId)!).add(
+      text,
+    );
+  };
+
+  lists.set(
+    "seed",
+    [...new Set((request.seeds ?? []).map(stripPlayerPrefix))].filter(
+      (id) => pageOf(id) && eligible(id),
+    ),
+  );
+
   const searched = searchText(request);
   const backticked = [
     ...`${request.stimulus}\n${request.background ?? ""}`.matchAll(
@@ -369,25 +497,16 @@ export function retrieve(
     ]),
   ]);
 
-  // Keywords: only chunks this character's depth lets them read.
-  const visible = (hit: SearchHit): boolean => {
-    if (hit.scope === scope) return true;
-    if (hit.pageId === agentId) return false;
-    if (hit.layer === "H")
-      return heardOf(hit.pageId, {
-        date: hit.date ?? "",
-        news: hit.news ?? false,
-        text: hit.text,
-      });
-    const depth = knowledgeOf(hit.pageId).depth;
-    const needed: Depth =
-      hit.layer === "L0"
-        ? "heard of"
-        : hit.layer === "L1"
-          ? "familiar"
-          : "intimate";
-    return DEPTHS.indexOf(depth) >= DEPTHS.indexOf(needed);
-  };
+  // What the conversations that came to mind name, one hop (§6): only pages
+  // they can see, as for any mention.
+  lists.set("episode", [
+    ...new Set(
+      (request.recalled ?? []).flatMap((text) =>
+        mentionsIn(text, candidates.values()),
+      ),
+    ),
+  ]);
+
   // Their own mind answers before common knowledge does.
   const interleave = (lists: readonly string[][]): string[] => [
     ...new Set(
@@ -432,13 +551,12 @@ export function retrieve(
               : MIN_KEYWORD_WORDS),
       )
       .slice(0, MAX_KEYWORD_PAGES);
-    for (const hit of hits)
-      if (
-        kept.includes(hit.pageId) &&
-        hit.layer !== "L0" &&
-        !matched.has(hit.pageId)
-      )
+    for (const hit of hits) {
+      if (!kept.includes(hit.pageId)) continue;
+      if (hit.score >= best * KEYWORD_FLOOR) reach(hit.pageId, hit.text);
+      if (hit.layer !== "L0" && !matched.has(hit.pageId))
         matched.set(hit.pageId, hit.text);
+    }
     return kept;
   });
   lists.set("keyword", interleave(keywordLists));
@@ -451,6 +569,7 @@ export function retrieve(
         const ids: string[] = [];
         for (const hit of index.nearest(agentId, vector).filter(visible)) {
           if (hit.score < SEMANTIC_FLOOR) break;
+          reach(hit.pageId, hit.text);
           if (ids.includes(hit.pageId)) continue;
           ids.push(hit.pageId);
           if (!matched.has(hit.pageId) && hit.layer !== "L0")
@@ -490,6 +609,42 @@ export function retrieve(
     for (const id of new Set(neighbors))
       graph.set(id, (graph.get(id) ?? 0) + 1);
   }
+  // Associations (§6): what a named thing's own text brings to mind. Each
+  // passage of it they can read searches the rest of what they know, under
+  // the keyword signal's rules (their own pages on one shared word, the
+  // world's on two); what it reaches comes up with the passage shown.
+  if (request.associations !== false)
+    for (const id of lists.get("mention") ?? []) {
+      const page = pageOf(id);
+      if (!page || page.kind === "person") continue;
+      for (const passage of index
+        .passages(agentId, id)
+        .filter((passage) => passage.layer !== "L0" && visible(passage))) {
+        const hits = index
+          .search(agentId, passage.text)
+          .filter(
+            (hit) => hit.pageId !== id && hit.layer !== "L0" && visible(hit),
+          );
+        const best = hits[0]?.score ?? 0;
+        const near = hits.filter((hit) => hit.score >= best * KEYWORD_FLOOR);
+        const words = index.wordsMatched(
+          agentId,
+          passage.text,
+          near.map((hit) => hit.pageId),
+        );
+        for (const hit of near) {
+          if (!eligible(hit.pageId)) continue;
+          if (
+            hit.scope !== scope &&
+            (words.get(hit.pageId) ?? 0) < MIN_KEYWORD_WORDS
+          )
+            continue;
+          // Shown on what comes up anyway, never a reason to come up: on
+          // labelled turns, the pages it raised were never needed (§6).
+          reach(hit.pageId, hit.text);
+        }
+      }
+    }
   lists.set(
     "graph",
     [...graph].sort((a, b) => b[1] - a[1]).map(([id]) => id),
@@ -590,6 +745,7 @@ export function retrieve(
         signals: signals.get(id)!,
         score,
         ...(text ? { matched: text } : {}),
+        ...(reached.has(id) ? { reached: [...reached.get(id)!] } : {}),
         history: (canon?.history ?? [])
           .filter((line) => heardOf(id, line))
           .sort((a, b) => b.date.localeCompare(a.date)),

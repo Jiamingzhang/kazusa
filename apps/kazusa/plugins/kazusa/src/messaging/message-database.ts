@@ -258,6 +258,8 @@ export interface MessageStore {
   chunkBefore(
     chunk: Pick<Chunk, "chatId" | "firstSequence">,
   ): Chunk | undefined;
+  /** The closed chunk of the same chat that began after this one. */
+  chunkAfter(chunk: Pick<Chunk, "chatId" | "firstSequence">): Chunk | undefined;
   /**
    * The newest closed chunk holding this message, if one does; with `open`, the
    * open one too.
@@ -288,6 +290,16 @@ export interface MessageStore {
     vectors: readonly Float32Array[],
     within: ChunkWithin,
   ): FoundChunk[][];
+  /**
+   * How many closed chunks `participant` took in (half the lines, as
+   * `findChunks`) from `since` on, embedded or not.
+   */
+  chunksHeard(participant: string, within: Pick<ChunkWithin, "since">): number;
+  /**
+   * The chunks still open that `participant` took in half of (as `findChunks`),
+   * last said in from `since` on: conversations still going, newest first.
+   */
+  openChunks(participant: string, within: Pick<ChunkWithin, "since">): Chunk[];
   /** What `participant` took in of a chunk, oldest first. */
   chunkLines(participant: string, chunk: Chunk): MessageDelivery[];
   /** The next closed chunks to embed with `model`, after its checkpoint. */
@@ -845,6 +857,11 @@ function createStore({
      WHERE k.chat = ? AND k.closed IS NOT NULL AND k.first_sequence < ?
      ORDER BY k.first_sequence DESC LIMIT 1`,
   );
+  const closedNext = db.prepare(
+    `SELECT ${CHUNK} FROM chunks k JOIN chats c ON c.n = k.chat
+     WHERE k.chat = ? AND k.closed IS NOT NULL AND k.first_sequence > ?
+     ORDER BY k.first_sequence LIMIT 1`,
+  );
   const newestClosed = db.prepare(
     `SELECT ${CHUNK} FROM chunks k JOIN chats c ON c.n = k.chat
      WHERE k.chat = ? AND k.closed IS NOT NULL
@@ -888,6 +905,16 @@ function createStore({
        JOIN chunks k ON k.n = a.chunk JOIN chats c ON c.n = k.chat
        JOIN chunk_vectors v ON v.hash = k.hash AND v.model = :model
      WHERE a.participant = :who AND k.last_at >= :since AND ${HALF}`,
+  );
+  const countHeard = db.prepare(
+    `SELECT count(*) AS n FROM chunk_audience a JOIN chunks k ON k.n = a.chunk
+     WHERE a.participant = :who AND k.closed IS NOT NULL
+       AND k.last_at >= :since AND ${HALF}`,
+  );
+  const openHeard = db.prepare(
+    `SELECT ${CHUNK} FROM chunks k JOIN chats c ON c.n = k.chat
+     WHERE k.closed IS NULL AND k.last_at >= :since AND ${HALF}
+     ORDER BY k.last_at DESC`,
   );
   const linesOfChunk = db.prepare(
     `SELECT ${MESSAGE} FROM ${FROM} ${READ}
@@ -1366,6 +1393,14 @@ function createStore({
           : (closedBefore.get(chat, firstSequence) as ChunkRow | undefined);
       return row ? chunkOf(row) : undefined;
     },
+    chunkAfter: ({ chatId, firstSequence }) => {
+      const chat = numberOf(chatId);
+      const row =
+        chat === undefined
+          ? undefined
+          : (closedNext.get(chat, firstSequence) as ChunkRow | undefined);
+      return row ? chunkOf(row) : undefined;
+    },
     chunkHolding: ({ chatId, sequence }, options) => {
       const chat = numberOf(chatId);
       const row =
@@ -1412,6 +1447,20 @@ function createStore({
           .slice(0, limit),
       );
     },
+    chunksHeard: (participant, { since }) =>
+      (
+        countHeard.get({
+          who: participant,
+          since: since ?? Number.MIN_SAFE_INTEGER,
+        }) as { n: number }
+      ).n,
+    openChunks: (participant, { since }) =>
+      (
+        openHeard.all({
+          who: participant,
+          since: since ?? Number.MIN_SAFE_INTEGER,
+        }) as unknown as ChunkRow[]
+      ).map(chunkOf),
     chunkLines: (participant, chunk) => {
       const chat = numberOf(chunk.chatId);
       if (chat === undefined) return [];

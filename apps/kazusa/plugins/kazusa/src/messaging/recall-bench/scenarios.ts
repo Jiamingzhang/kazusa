@@ -10,6 +10,8 @@
  * members present at the minute (`joins`, `leaves`).
  */
 
+import { HELD_OUT } from "./heldout.ts";
+
 export type Kind =
   /** The conversation going on: what the latest line picks up. */
   | "continuity"
@@ -42,7 +44,48 @@ export type Kind =
    * §5: the moment matches one chunk, and what it needs is in the chunk just
    * before or after it (a late answer, a reason before a decision).
    */
-  | "adjacent";
+  | "adjacent"
+  /**
+   * §6: what the reply needs is a note in the reader's wiki, learned before
+   * passive recall's window or never said in a chat they can reach.
+   */
+  | "wiki-note"
+  /** §6: a note is a gist; the conversation it came from has the detail. */
+  | "note-source"
+  /**
+   * §6: the moment names no page; a conversation it recalls does, and that
+   * page's note is what the reply needs.
+   */
+  | "episode-page"
+  /**
+   * §6: a wiki passage the moment reaches has the words that find the
+   * conversation it needs.
+   */
+  | "passage-cue"
+  /**
+   * Beyond the tail: said 12–70 sim hours before, in another chat or past a
+   * silence.
+   */
+  | "far"
+  /**
+   * Older than passive recall's 72 hours: the character looks it up with
+   * `recall` (`query`), which doesn't fade.
+   */
+  | "old"
+  /** The moment points at it without its words. */
+  | "vague"
+  /** Several similar conversations; only one is the one meant. */
+  | "crowded"
+  /** A fact that changed later: the latest version is needed. */
+  | "superseded"
+  /** What one person said, among several who talked about it. */
+  | "who-said"
+  /** The person speaking asks after what they said lately, not in its words. */
+  | "speaker"
+  /** Something going on right now in another chat bears on the moment. */
+  | "elsewhere"
+  /** Earlier in the same chat, two conversations or more back. */
+  | "same-chat";
 
 /** How a line was sent, beyond its words. */
 export interface Extra {
@@ -64,11 +107,29 @@ export interface Chat {
   readonly leaves?: Readonly<Record<string, number>>;
 }
 
-/** A wiki page the reader knows: its name and what else it is called. */
+/**
+ * A wiki page the reader knows: its name, what else it is called, and its lead
+ * (embedded, as the wiki's passages are).
+ */
 export interface PageStub {
   readonly id: string;
   readonly name: string;
   readonly aliases?: readonly string[];
+  readonly text: string;
+  /** `## Title` sections of the world page (§6). */
+  readonly sections?: Readonly<Record<string, string>>;
+}
+
+/** `[date, source, text]`, as a note line in the reader's wiki. */
+export type NoteStub = readonly [date: string, source: string, text: string];
+
+/** A page of the reader's own (§6): a place or thing, with its notes. */
+export interface OwnPageStub {
+  readonly id: string;
+  readonly name: string;
+  readonly aliases?: readonly string[];
+  readonly text: string;
+  readonly notes?: readonly NoteStub[];
 }
 
 export interface Scenario {
@@ -91,6 +152,21 @@ export interface Scenario {
   readonly unheard?: readonly string[];
   /** Wiki pages in play: named in the moment by name or alias. */
   readonly pages?: readonly PageStub[];
+  /**
+   * The reader's own wiki beyond the background (§6): notes on people, by
+   * person id, and pages of their own.
+   */
+  readonly wiki?: {
+    readonly notes?: Readonly<Record<string, readonly NoteStub[]>>;
+    readonly mine?: readonly OwnPageStub[];
+  };
+  /** Wiki text (a note, a passage) a good reply depends on (§6). */
+  readonly neededWiki?: readonly string[];
+  /**
+   * What the character searches with `recall` (active recall, §6): scored as
+   * the tool reads, with no fading, instead of passive recall.
+   */
+  readonly query?: string;
 }
 
 export const NAMES: Readonly<Record<string, string>> = {
@@ -103,6 +179,26 @@ export const NAMES: Readonly<Record<string, string>> = {
   hana: "Hana",
   kai: "Kai",
 };
+
+/**
+ * Everyone's page, as the world wiki would lead it: a mention of one links to
+ * the chats that name them (§5), and must not flood recall with them.
+ */
+export const PEOPLE: readonly PageStub[] = Object.entries({
+  aoi: "a second-year student and a member of the club with Ben, Chika, Daichi, Emi and Fuyu. Organised; keeps track of the club's folders and sheets.",
+  ben: "a second-year student and a member of the club. Runs the club's movie nights and polls; good with lights and anything electrical.",
+  chika:
+    "a second-year student and a member of the club. Opens the club room most days and deals with the advisor and the paperwork.",
+  daichi:
+    "a second-year student and a member of the club. Anxious about tests, scared of horror films, often first to ask what is going on.",
+  emi: "a second-year student and a member of the club. Loud, organises class events, has a cat that knocks things off counters.",
+  fuyu: "a second-year student, a member of the club and of the Cooking Club. Quiet; paints and sketches.",
+  hana: "a second-year student. Practical, takes notes, volunteers for school clean-ups.",
+  kai: "a second-year student. Reluctant volunteer, good with tools, finds strange things.",
+}).map(([id, lead]) => {
+  const name = NAMES[id];
+  return { id, name, text: `${name} is ${lead}` };
+});
 
 const H = 60;
 const D = 24 * H;
@@ -1442,6 +1538,14 @@ const crossChat: Scenario[] = [
     id: "cross-allergy",
     kind: "cross-chat",
     reader: "fuyu",
+    // The inference: the wiki knows what satay is served with (§5).
+    pages: [
+      {
+        id: "satay",
+        name: "satay",
+        text: "Satay: skewers of grilled meat served with a thick peanut sauce.",
+      },
+    ],
     chats: [
       {
         id: "group:dinner",
@@ -2517,6 +2621,7 @@ const wikiLink: Scenario[] = [
         id: "cape_ise_lighthouse",
         name: "Cape Ise Lighthouse",
         aliases: ["the old lighthouse", "Cape Ise"],
+        text: "Cape Ise Lighthouse, the old lighthouse on the cape north of town. Out of service since the new beacon was built; students go there for the view and for photos.",
       },
     ],
     chats: [
@@ -2558,6 +2663,7 @@ const wikiLink: Scenario[] = [
         id: "cooking_club",
         name: "Cooking Club",
         aliases: ["the cooking club"],
+        text: "The Cooking Club meets in the home economics room on Wednesdays after school and cooks something different every week. Fuyu is a member.",
       },
     ],
     chats: [
@@ -2595,6 +2701,7 @@ const wikiLink: Scenario[] = [
         id: "founders_day",
         name: "Founders' Day",
         aliases: ["the school festival", "the festival"],
+        text: "Founders' Day, the school festival each autumn: every class runs a stall or an attraction in its classroom, and clubs run food stalls.",
       },
     ],
     chats: [
@@ -2642,6 +2749,7 @@ const wikiLink: Scenario[] = [
         id: "club_ledger",
         name: "the club ledger",
         aliases: ["the blue notebook"],
+        text: "The club ledger, a blue notebook in which the club records its money: dues, snack money and receipts.",
       },
     ],
     chats: [
@@ -2680,7 +2788,14 @@ const wikiLink: Scenario[] = [
     id: "wiki-hub-cafeteria",
     kind: "wiki-link",
     reader: "daichi",
-    pages: [{ id: "cafeteria", name: "the cafeteria", aliases: ["cafeteria"] }],
+    pages: [
+      {
+        id: "cafeteria",
+        name: "the cafeteria",
+        aliases: ["cafeteria"],
+        text: "The cafeteria on the ground floor, where most students eat lunch every day.",
+      },
+    ],
     chats: [quiet("daichi", "fuyu")],
     stimulus: {
       chat: "direct:daichi-fuyu",
@@ -2953,7 +3068,404 @@ const adjacent: Scenario[] = [
   },
 ];
 
+const wikiNote: Scenario[] = [
+  {
+    // Learned ten days ago, never said in a chat they can reach: only the
+    // note knows, and only the dish's page says what is in the sauce.
+    id: "note-allergy-old",
+    kind: "wiki-note",
+    reader: "fuyu",
+    pages: [
+      {
+        id: "satay",
+        name: "satay",
+        text: "Satay: skewers of grilled meat served with a thick peanut sauce.",
+      },
+    ],
+    wiki: {
+      notes: {
+        ben: [
+          [
+            "2026-11-10",
+            "told by emi",
+            "Ben is seriously allergic to peanuts, the hospital kind. Sesame is fine.",
+          ],
+        ],
+      },
+    },
+    chats: [quiet("fuyu", "chika")],
+    stimulus: {
+      chat: "direct:chika-fuyu",
+      sender: "chika",
+      text: "Thinking satay skewers with that thick sauce for the party. Good idea or bad idea?",
+    },
+    needed: [],
+    neededWiki: [
+      "Ben is seriously allergic to peanuts, the hospital kind. Sesame is fine.",
+    ],
+  },
+  {
+    // A place's note, by the words of the moment.
+    id: "note-locker",
+    kind: "wiki-note",
+    reader: "daichi",
+    wiki: {
+      mine: [
+        {
+          id: "gym",
+          name: "the gym",
+          text: "The school gym, open until eight.",
+          notes: [
+            [
+              "2026-11-11",
+              "told by kai",
+              "Kai's gym locker is number 214, code 0-4-1-9; he said I can use it any time.",
+            ],
+            ["2026-11-16", "seen it", "The gym showers are cold after six."],
+          ],
+        },
+      ],
+    },
+    chats: [quiet("daichi", "hana")],
+    stimulus: {
+      chat: "direct:daichi-hana",
+      sender: "hana",
+      text: "I'm at the gym and there's nowhere to put my bag, do you have a locker I could use?",
+    },
+    needed: [],
+    neededWiki: [
+      "Kai's gym locker is number 214, code 0-4-1-9; he said I can use it any time.",
+    ],
+  },
+  {
+    // Someone named: of all they know of her, the one note that answers.
+    id: "note-birthday",
+    kind: "wiki-note",
+    reader: "aoi",
+    wiki: {
+      notes: {
+        emi: [
+          [
+            "2026-11-08",
+            "told by emi",
+            "Her birthday is December 2nd and she really wants a 0.3 mm mechanical pencil.",
+          ],
+        ],
+      },
+    },
+    chats: [quiet("aoi", "ben")],
+    stimulus: {
+      chat: "direct:aoi-ben",
+      sender: "ben",
+      text: "Emi's birthday is coming up, what should we get her? I have zero ideas.",
+    },
+    needed: [],
+    neededWiki: [
+      "Her birthday is December 2nd and she really wants a 0.3 mm mechanical pencil.",
+    ],
+  },
+];
+
+const noteSource: Scenario[] = [
+  {
+    // The note says what was lent; the conversation says how to unlock it.
+    id: "source-bike",
+    kind: "note-source",
+    reader: "fuyu",
+    wiki: {
+      notes: {
+        daichi: [
+          ["2026-11-18", "told by daichi", "Lent me his bike for the week."],
+        ],
+      },
+    },
+    chats: [
+      direct("daichi", "fuyu", [
+        [
+          -42 * H,
+          "daichi",
+          "Take it for the week. Combination's 7-3-9-1, and the back brake is soft, pump it twice before hills.",
+        ],
+        [-42 * H + 2, "fuyu", "You're a lifesaver. Sunday, I promise."],
+      ]),
+      quiet("fuyu", "chika"),
+    ],
+    stimulus: {
+      chat: "direct:chika-fuyu",
+      sender: "chika",
+      text: "Can you move the thing Daichi lent you? It's chained to the drain pipe and the janitor is grumbling.",
+    },
+    needed: [
+      "Take it for the week. Combination's 7-3-9-1, and the back brake is soft, pump it twice before hills.",
+    ],
+    neededWiki: ["Lent me his bike for the week."],
+  },
+  {
+    // The note keeps that a recipe was given; the conversation, the recipe.
+    id: "source-recipe",
+    kind: "note-source",
+    reader: "emi",
+    wiki: {
+      notes: {
+        hana: [
+          [
+            "2026-11-19",
+            "told by hana",
+            "Gave me her grandmother's secret for a proper family dinner.",
+          ],
+        ],
+      },
+    },
+    chats: [
+      direct("emi", "hana", [
+        [
+          -20 * H,
+          "hana",
+          "Okay, Grandma's way: two onions, forty minutes until they're dark brown, and one grated apple at the very end. Don't tell anyone.",
+        ],
+        [-20 * H + 1, "emi", "Taking this to my grave."],
+      ]),
+      quiet("emi", "kai"),
+    ],
+    stimulus: {
+      chat: "direct:emi-kai",
+      sender: "kai",
+      text: "Hana said you know her family's trick? I'm cooking for my parents tonight and I'm panicking.",
+    },
+    needed: [
+      "Okay, Grandma's way: two onions, forty minutes until they're dark brown, and one grated apple at the very end. Don't tell anyone.",
+    ],
+    neededWiki: [
+      "Gave me her grandmother's secret for a proper family dinner.",
+    ],
+  },
+];
+
+const episodePage: Scenario[] = [
+  {
+    // The moment names the session; the session names the Annex; the
+    // Annex's note is what matters.
+    id: "episode-annex",
+    kind: "episode-page",
+    reader: "hana",
+    wiki: {
+      mine: [
+        {
+          id: "annex",
+          name: "the Annex",
+          aliases: ["Annex"],
+          text: "The old study building behind the library.",
+          notes: [
+            [
+              "2026-11-12",
+              "told by chika",
+              "Locks at five on Thursdays for cleaning, no exceptions.",
+            ],
+          ],
+        },
+      ],
+    },
+    chats: [
+      {
+        id: "group:study",
+        members: ["hana", "kai", "ben"],
+        lines: [
+          [
+            -26 * H,
+            "ben",
+            "Study session moved to the Annex, Thursday after school.",
+          ],
+          [-26 * H + 1, "kai", "Annex works for me."],
+        ],
+      },
+      quiet("hana", "kai"),
+    ],
+    stimulus: {
+      chat: "direct:hana-kai",
+      sender: "kai",
+      text: "Still on for the study session Thursday? I'll be a bit late, half past five probably.",
+    },
+    needed: ["Study session moved to the Annex, Thursday after school."],
+    neededWiki: ["Locks at five on Thursdays for cleaning, no exceptions."],
+  },
+  {
+    id: "episode-pool",
+    kind: "episode-page",
+    reader: "kai",
+    wiki: {
+      mine: [
+        {
+          id: "city_pool",
+          name: "the city pool",
+          text: "The public pool by the station.",
+          notes: [
+            [
+              "2026-11-14",
+              "seen it",
+              "Closed every Wednesday for maintenance.",
+            ],
+          ],
+        },
+      ],
+    },
+    chats: [
+      {
+        id: "huddle:corridor-swim",
+        members: ["kai", "daichi"],
+        lines: [
+          [
+            -30 * H,
+            "daichi",
+            "Swim practice is at the city pool this week, the school one is being drained.",
+          ],
+          [-30 * H + 1, "kai", "Got it."],
+        ],
+      },
+      quiet("kai", "daichi"),
+    ],
+    stimulus: {
+      chat: "direct:daichi-kai",
+      sender: "daichi",
+      text: "Practice tomorrow, Wednesday, right after class. You coming?",
+    },
+    needed: [
+      "Swim practice is at the city pool this week, the school one is being drained.",
+    ],
+    neededWiki: ["Closed every Wednesday for maintenance."],
+  },
+  {
+    id: "episode-cafe",
+    kind: "episode-page",
+    reader: "aoi",
+    wiki: {
+      mine: [
+        {
+          id: "cafe_lune",
+          name: "Café Lune",
+          text: "A small café near the station.",
+          notes: [["2026-11-10", "seen it", "Takes cash only, no cards."]],
+        },
+      ],
+    },
+    chats: [
+      {
+        id: "group:party-prep",
+        members: ["aoi", "chika", "emi"],
+        lines: [
+          [
+            -20 * H,
+            "chika",
+            "Party prep meeting tomorrow at four, Café Lune, I booked the corner table.",
+          ],
+          [-20 * H + 1, "aoi", "I'll be there."],
+        ],
+      },
+    ],
+    stimulus: {
+      chat: "direct:aoi-emi",
+      sender: "emi",
+      text: "See you at the prep meeting later! Should I bring anything?",
+    },
+    needed: [
+      "Party prep meeting tomorrow at four, Café Lune, I booked the corner table.",
+    ],
+    neededWiki: ["Takes cash only, no cards."],
+  },
+];
+
+const passageCue: Scenario[] = [
+  {
+    // The kiln's page says where the breaker is; a conversation says how to
+    // open the panel. The moment says neither.
+    id: "passage-kiln",
+    kind: "passage-cue",
+    reader: "kai",
+    pages: [
+      {
+        id: "old_kiln",
+        name: "the old kiln",
+        text: "The art room's old electric kiln.",
+        sections: {
+          Safety:
+            "Its breaker is behind the red panel by the sink; switch it off before opening the lid.",
+        },
+      },
+    ],
+    chats: [
+      {
+        id: "huddle:art-room",
+        members: ["kai", "hana"],
+        lines: [
+          [
+            -30 * H,
+            "hana",
+            "That red panel by the sink always sticks. Kick the bottom corner and it pops open.",
+          ],
+          [-30 * H + 1, "kai", "Kick it. Noted."],
+        ],
+      },
+      quiet("kai", "emi"),
+    ],
+    stimulus: {
+      chat: "direct:emi-kai",
+      sender: "emi",
+      text: "The old kiln won't turn on at all and I've checked the plug. Any idea?",
+    },
+    needed: [
+      "That red panel by the sink always sticks. Kick the bottom corner and it pops open.",
+    ],
+    neededWiki: [
+      "Its breaker is behind the red panel by the sink; switch it off before opening the lid.",
+    ],
+  },
+  {
+    id: "passage-remote",
+    kind: "passage-cue",
+    reader: "chika",
+    pages: [
+      {
+        id: "av_room",
+        name: "the AV room",
+        aliases: ["AV room"],
+        text: "The audio-visual room on the third floor.",
+        sections: {
+          Equipment:
+            "The projector remote lives in the top drawer of the teacher's desk.",
+        },
+      },
+    ],
+    chats: [
+      {
+        id: "huddle:av",
+        members: ["chika", "ben"],
+        lines: [
+          [
+            -40 * H,
+            "ben",
+            "Heads up, the top drawer of that desk is jammed. Lift it up while you pull.",
+          ],
+          [-40 * H + 1, "chika", "Lift and pull. Got it."],
+        ],
+      },
+      quiet("chika", "daichi"),
+    ],
+    stimulus: {
+      chat: "direct:chika-daichi",
+      sender: "daichi",
+      text: "Ben's off sick and I need the projector remote from the AV room for movie night. Where is it?",
+    },
+    needed: [
+      "Heads up, the top drawer of that desk is jammed. Lift it up while you pull.",
+    ],
+    neededWiki: [
+      "The projector remote lives in the top drawer of the teacher's desk.",
+    ],
+  },
+];
+
 export const SCENARIOS: readonly Scenario[] = [
+  // Written after the weights, never tuned on (`heldout.ts`).
+  ...HELD_OUT,
   ...continuity,
   ...fastScene,
   ...promise,
@@ -2965,4 +3477,8 @@ export const SCENARIOS: readonly Scenario[] = [
   ...distractor,
   ...wikiLink,
   ...adjacent,
+  ...wikiNote,
+  ...noteSource,
+  ...episodePage,
+  ...passageCue,
 ];

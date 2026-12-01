@@ -479,7 +479,9 @@ without semantic query vectors.
 
 1. **Eligibility:** own personal pages plus world pages at least heard of.
    Search hits respect depth and exclude restricted world sections; dated
-   history requires the existing seen/news eligibility.
+   history requires the existing seen/news eligibility. One function holds these
+   rules (`sightOf`), and every hop asks it, the hop from a page to the chats
+   included (step 6).
 2. **Candidate signals:** current people/place and senders are seeds; mentions
    come from the concurrent concerns. Each concern independently contributes
    BM25 hits and, when enabled, cosine-nearest embedding hits. Per-concern
@@ -489,42 +491,66 @@ without semantic query vectors.
    pages. A page linked from several distinct current cues ranks above one
    linked from a single cue. No four-neighbor cutoff or world-specific duty
    detector. Open threads, unanswered peers, recent notes/news and familiarity
-   supply the remaining signals; weighted reciprocal-rank fusion pins seeds.
-4. **Entity:** merge the world page and the character's page by id. Render the
-   world summary at heard-of depth; summary and opening at knows/familiar; add
-   public sections at close/intimate. Include the character's own view,
-   sections, all retained notes, unfinished threads and second-order guesses,
-   plus eligible history. Restricted world sections remain excluded.
+   supply the remaining signals; weighted reciprocal-rank fusion pins seeds. Two
+   more come from §6 of the [migration](chat-context-migration.md): a page a
+   recalled chat episode names comes up (`episode`, weight 1, eligible pages
+   only), and each passage of a named place or thing searches the rest of what
+   they know by its words, under the keyword signal's rules. What that reaches
+   is shown where its page comes up anyway; it never raises a page, since on
+   labelled turns the pages it raised were never needed.
+4. **Entity:** merge the world page and the character's page by id. What they
+   may see of it: the world summary at heard-of depth; summary and opening at
+   knows/familiar; public sections at close/intimate; their own view, sections,
+   notes, unfinished threads and second-order guesses, plus eligible history.
+   Restricted world sections remain excluded. **What On your mind shows of it**
+   is what bears on the moment (`inFocus`, migration §6): every passage the cues
+   reached (by keyword, vector or association); for someone or something in
+   front of them, named, or named in a recalled episode, who or what it is and
+   every note, thread and section; and any note written today. An entity with
+   nothing to show but its name is left out. On 49 labelled real turns every
+   needed part was a note or a thread, and leads and long views, most of what
+   whole entities showed, were never needed: focus kept all 30 needed parts at
+   half the tokens (1,116 against 2,238). `recall` still shows whole entities:
+   the character asked.
 5. **Budget:** `memory.maxTokens` (inherited `onYourMindTokens`) defaults to
-   **8000**. Explicit world/character overrides retain precedence. Ranked whole
-   entries fit under this allowance; skip an entry that cannot fit, rather than
-   truncate its knowledge or substitute an `Also` summary. There is no
-   five-entry limit, keyword-only full-entry quota, graph-only presentation
-   restriction or two-note cap. Overall assembly still obeys the context budget.
+   **8000**. Explicit world/character overrides retain precedence. Ranked
+   entries fit under this allowance, each kept or skipped whole (as focus shows
+   it), never cut or replaced by an `Also` summary. Overall assembly still obeys
+   the context budget.
 6. **Earlier episodes** (passive recall, [migration](chat-context-migration.md)
-   §3): the same prefetch runs the chat episode reader
+   §3–§7): the same prefetch runs the chat episode reader
    ([messaging](messaging.md#chat-search)) alongside the wiki, on the same
-   concerns, what was said split by chat. Seeds (people here, the place,
-   senders) and the names the concerns mention lift lines that also match a
-   concern's words; each concern is searched on its own and the lists
-   interleaved. Saved chunks of their chats rank alongside the lines, by their
-   own words and by vector, reusing the concerns' query vectors
-   ([chat search](messaging.md#chat-search), migration §4). Only the last 72 sim
-   hours count, a line or chunk half as strong every 24 sim hours. The moment in
-   its context (the tail's last 4 lines and what was said) is searched by vector
-   too. Episodes go inside On your mind, after the wiki entries, at most 3
-   (`DIALOGUE` in the context engine's `config.ts`), never a line the chat tail
-   shows ([context assembly](context_engine.md#selection-and-token-budgets)).
-7. **Cost and lifecycle:** a turn embeds each concern in two forms in one
-   request when Perception hands the brain its messages (`warm`): its words
-   alone for the wiki, and with who said each line (`Name: words`) for the
-   chats, as chat chunks are embedded. Pages have no speakers, and a name in a
-   short query pulls towards that person's page and away from the topic
-   (migration §4). The prefetch asks in one more request only for what warming
-   couldn't know, the moment in its context. Query vectors are kept two minutes
-   (`queryVectorsFor`); page chunks embed in the background. Track provider
-   cost/latency and inspect the exact captured prompt before attributing a
-   behavioral miss to the model.
+   concerns, what was said split by chat. Every chunk the character took in in
+   the last 72 sim hours gets one score: how it stands out for each concern and
+   for the moment in its context (the tail's last 4 lines and what was said), by
+   vector and by words; its age; whether it is from this chat, has the person
+   speaking in it, or is a conversation still going in another chat; and whether
+   a page the concerns name links to it or a reached note came from it. One
+   function, `recollect`, runs both this and `recall` (active settings: no
+   window, no fading, no chat and no stimulus speaker, the person pages its
+   query names standing in as speakers, whole entities), in order: the wiki, the
+   notes it reached as cues for the chats (each searches the conversation it
+   came from, below), the chats, then the wiki again with the pages the 3
+   strongest recalled episodes name (from fainter ones they were 1% needed,
+   migration §7). A page the concerns name (`linkedPages`: only one they can
+   see, not their own card or a day, not who is in front of them) is followed to
+   the chunks it links to, by name or by a vector of a passage they can read
+   (migration §5). A reached note (at most 3 a turn) searches the conversation
+   it came from: that day, with a line by whoever told it, the nearest to the
+   note by vector (migration §6). Episodes go inside On your mind, after the
+   wiki entries, at most 10 in 2,200 tokens (`DIALOGUE` in the context engine's
+   `config.ts`), never a line the chat tail shows
+   ([context assembly](context_engine.md#selection-and-token-budgets)). On the
+   real pool they found 91% of what the moments needed beyond the tail, where 3
+   episodes found half (migration §7).
+7. **Cost and lifecycle:** a turn embeds each concern's words in one request
+   when Perception hands the brain its messages (`warm`), for the wiki and the
+   chats alike. The prefetch asks in one more request only for what warming
+   couldn't know, the moment in its context (with who said each line, as chunks
+   embed). Query vectors are kept two minutes (`queryVectorsFor`); page chunks
+   embed in the background. Recall reads every chunk heard in the window, about
+   40 ms a turn on the pool's worlds. Track provider cost/latency and inspect
+   the exact captured prompt before attributing a behavioral miss to the model.
 
 **People you know** remains a separate familiarity-ranked roster, excluding
 people already recalled or in front of the character (`memory.rosterLimit`,
@@ -727,8 +753,8 @@ promise, someone new, or something that changes how they see someone; a person
 it doesn't know yet gets a page. At night, sleep (§7.5) rewrites views, guesses
 and threads from the day's records, and once a page passes
 `memory.sleep.notesPerPage` folds the oldest notes into the view. So when a page
-comes to mind, they see their impression and all retained notes with their
-sources, within the whole-entry budget.
+comes up in front of them or by name, they see every retained note with its
+source; otherwise the notes the moment reached and today's (§7.2 step 4).
 
 **Checking it**: the 104 cases in `fixtures/cases.ts` run with the unit tests
 (keywords) and need real embeddings for the `semantic` ones. A change to

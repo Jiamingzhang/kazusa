@@ -333,7 +333,7 @@ number.
     requests, the concerns at handoff and the moment in its context at prefetch.
     A concern without speakers (what they are doing, their plans) has one text
     and one vector.
-- [ ] Limit episodes by relevance, not count: the curve is a first threshold;
+- [x] Limit episodes by relevance, not count: the curve is a first threshold;
       §5's links give a second, structured route.
 - [x] **Accept** (2026-11-30). Two test sets, both run through the real
       chunking, tail and recall.
@@ -414,13 +414,462 @@ number.
 Expected, for the same reason as §4. Measured against §4, and the links are
 checked by hand before they are enabled.
 
-- [ ] Link adjacent episodes, and link episodes to wiki pages by lexical
+- [x] Link adjacent episodes, and link episodes to wiki pages by lexical
       mentions first, then by cosine similarity above a tuned threshold. Include
       personal pages, limited to the episode's witnesses.
-- [ ] Check eligibility on every graph hop across all sources. Inaccessible wiki
+  - _A page the moment names_ (`linkedPages`: by name or alias, as `mentionsIn`
+    reads names, among the pages the reader can see; not their own card, a day,
+    or who is in front of them, already a seed) reaches the chunks that name it
+    (`findChunks` over its names, each confirmed by `mentionsIn` on the chunk's
+    words) and those whose vector stands out for one of its passages: more than
+    1.5 standard deviations above the reader's mean cosine to that passage over
+    every chunk they heard in the window. Cosines between a chat and a page are
+    high across the board (on the lab world the best page for a chunk scores
+    0.53–0.68, p10–p90, and a page the chunk names scores 0.38–0.62), so a fixed
+    floor can't separate them; a curve per page can, as the reader's curve does
+    for the query in §4.
+  - _A hub links nothing._ A page linked to more than a fifth of the chunks they
+    heard in the window (and more than 3) says nothing about any one of them: a
+    cafeteria they eat in daily, a friend in every chat.
+  - _Ranking._ Each page brings 2 linked chunks, those that name it first and
+    then those near it by vector, each the most relevant to the query first, as
+    one more list in the fusion, weighing 2 against a chunk vector's 1 (1.5–3
+    measured alike). Names first measured the same as one order by relevance on
+    both sets, and on the lab clone it kept a name link a vector link had
+    displaced.
+  - _A hit brings its neighbour_ (shipped in §5, removed in §7, which found more
+    chunks better than neighbours at the same tokens): the chunk before or after
+    it in the same conversation, one the size cap cut and not a silence) when
+    the neighbour stands out for the query too, 2.5 standard deviations above
+    the reader's mean, and fits the budget. At 0.5 it fired on most moments of
+    the real pool (in busy scenes neighbouring chunks embed alike) and precision
+    per chunk fell from 0.54 to 0.45; at 2.5 it found one more needed chunk at
+    the same precision.
+  - _Resolved at recall, not stored._ A link table would cost about 31 ms of CPU
+    a chunk to build (mentions plus cosine against the world and every witness's
+    own pages, lab world) and go stale with each wiki edit: a new alias, a page
+    sleep writes after the day's chats. Followed at recall, links see the wiki
+    as it is, cost nothing to index, and the reader is always the episode's
+    witness: only their own pages link their chunks.
+- [x] Check eligibility on every graph hop across all sources. Inaccessible wiki
       pages and chat records must never enter the ranked candidates.
-- [ ] **Accept.** Precision must not drop. Review a sample of links by hand for
-      irrelevant pages before enabling.
+  - Stimulus to page: the wiki's own rules (`sightOf`, shared with `retrieve`):
+    a page they don't know never searches their chats, by its names or by its
+    vectors, and a page's vectors are only those of passages their depth lets
+    them read (a page they have heard of links by its lead, not its inner
+    sections; another character's own page never). The names the concerns
+    mention for line search now pass the same check.
+  - Page to chunk, and chunk to neighbour: only chunks they took in half of in
+    the window (`findChunks` and `nearestChunks`, as in §4), and only the lines
+    of them they received and read. Tests try each hop: a chat they weren't in,
+    one they joined for its last line, unread lines, a chunk older than the
+    window, a neighbour they didn't hear, one across a silence, a passage above
+    their depth, another's page, an unknown page named in the stimulus.
+- [x] **Accept** (2026-11-30). Measured on the §4 sets, end to end.
+
+      | Setting                       | Real: found / precision | Engineered: found |
+      | ----------------------------- | ----------------------: | ----------------: |
+      | §4 shipped (names checked)    |          82/91 / 0.53 |             79/86 |
+      | + links                       |          83/91 / 0.54 |             83/86 |
+      | + neighbours                  |          83/91 / 0.53 |             79/86 |
+      | **Both, shipped**             |      **84/91 / 0.54** |         **83/86** |
+
+      Precision is as §4 counts it (the labelled chunk an episode overlaps
+      most); per recalled chunk it is 0.56 against 0.54, and with each episode
+      relevant when any chunk it shows half of is, 0.54 against 0.52. The
+      real-pool figures are end to end: the replayed store, tail and recall as
+      shipped, with each reader's pages from today's lab wiki and its page
+      vectors (so a page written after a moment may link at it). §4's row
+      differs from §4's own table only in that the names the concerns mention
+      now pass the wiki's eligibility (precision 0.54 before, 0.53 after).
+      There is no simulated row.
+
+      What links found: on the real pool a Trinity Library Committee chunk
+      the moment named (m27), and with the neighbour bar a chunk 26 minutes
+      back in the same conversation (m45); still missed are the §4 causes (a
+      beat in a fast scene, a chunk crowded out, a vague plan 14 hours old).
+      On the engineered set both aliases (the old lighthouse for Cape Ise, the
+      blue notebook for the ledger), and the inference once the wiki knows what
+      satay is served with (the scenario has a `satay` page now; the dish's
+      page stands out for the peanut chunk by vector). The hub cafeteria
+      scenario brings nothing, and nothing a reader never heard came back.
+
+      Live on a lab clone (2026-11-30, its own port, real model turns):
+      Momoi texted Koyuki "Wanna hang out at Sensei's café later this
+      afternoon? Is it usually crowded around then?". The café's page answers
+      to that alias; a day earlier Koyuki had read Noa's note that "the SCHALE
+      Café fills after 16:00". Recall brought that chunk by name (without
+      links it brought two breakfast huddles), the prefetch's recall took
+      259 ms, and Koyuki answered "I've heard it's busiest after 16:00". In an
+      earlier try on the same clone, Kotori was asked about the Hackers'
+      Lounge; the chunks naming the Veritas clubroom had lines she never read,
+      so they never came, as they shouldn't; that run is what put names
+      before vectors.
+
+      Cost: no index, nothing stored. At prefetch the page step (`linkedPages`)
+      takes 3 ms at the median (p95 6) on the lab world, and the episode read
+      5.5 ms at the median (p95 14) against 5.1 (p95 8) without links, the
+      hub's early stop included. About 0.8 pages are named per moment.
+
+- [x] Review a sample of links by hand for irrelevant pages before enabling: 40
+      links from replayed lab moments (20 by name, 20 by vector, 37 pages), each
+      with the page, the moment that named it and the chunk, are in the PR for
+      the user to judge. The PR enables links; merging it is that go-ahead.
+
+## 6. One recall
+
+People have one memory and one way of retrieving from it; what differs is who
+supplies the cue. Passive recall is direct retrieval: the moment matches a
+memory well enough that it comes back unasked. Active recall (`recall`) is
+generative retrieval: the character builds cues, judges what comes back and
+tries other words, so the loop is theirs, not the tool's. Both read one graph
+per reader:
+
+- **Units.** Wiki passages (`chunksOf`: a page's name and summary, its lead,
+  each section bullet, open thread, note and dated history line, each with BM25
+  and a vector) and chat chunks (§4). A dated note is the hinge: it says when
+  and from whom something was learned, so it can find the conversation it came
+  from.
+- **Links**, each followed at recall, each hop checked for the reader: a chunk
+  names a page or is near one by vector (§5); a note came from a chunk (when,
+  who, which words); a passage the cues reached searches the chats by its own
+  words and vector; an episode brings the pages it names; a page links to a page
+  (the wiki's graph hop). (§5 also brought a chunk's neighbour in the same
+  conversation; §7 removed that hop.)
+- **Settings**, not code paths. Passive: cues from the moment, a high bar, older
+  chats fainter (24 h half-life, 72 h; §7 replaced the half-life with an age
+  weight). Active: cues the character chose, a lower bar, and no fading for
+  their chat history, which they can scroll.
+- **What is shown.** An entity is its header (who or what it is, their view) and
+  the passages the cues reached, not every note it has; a note and the
+  conversation it came from are not both shown when one says it.
+
+Measured on what the character sees, end to end: first, needed content found
+(chat chunks and wiki passages); second, the tokens recalled (On your mind and
+episodes) as small as possible; precision as a guard. Before this section, On
+your mind took 2,009 tokens at the median on the real pool (p90 3,319, 10 whole
+entities) against about 500 for episodes, and nothing measured which of it a
+reply needed.
+
+- [x] Measurement first. The engineered set gained a wiki (world pages for the
+      cast, the reader's own pages with dated background notes, a page no reader
+      may see) and ten scenarios of four kinds, where the needed content is a
+      note (`wiki-note`), the conversation a note came from (`note-source`), a
+      note on a page only a recalled conversation names (`episode-page`), or a
+      conversation a wiki passage leads to (`passage-cue`). The bench runs
+      `recollect` and scores what is rendered. On the real pool, each moment
+      gets its wiki as it was that sim day (notes and pages written later left
+      out), and blind Sonnet judges labelled every part of every entity any
+      variant shows (2,338 parts of 50 moments, plus 100 and 47 episodes added
+      later): a part is a summary, lead, view, guess, thread, note, history line
+      or section (`entityParts`, each verbatim in the rendered entity). Moment
+      30 is left out of every figure: its chat is an explicit sexual scene, and
+      parts with sexual content (62) were never sent to judges.
+- [x] One function for passive recall and `recall` (`recollect`, active settings
+      `ACTIVE_RECALL`): the tool now follows page links and checks the wiki's
+      eligibility on every name it searches by.
+- [x] Entities show what bears on the moment (`inFocus`). On the labelled turns
+      30 of 2,338 parts were needed, every one a note (25) or a thread (5);
+      leads, views and summaries, 72% of the tokens, never were. Entities in
+      front of the character carried 21 of the 30; those up by keyword alone
+      cost 48k tokens for 2. What shows: the passages the cues reached; for an
+      entity in front of them, named, or named in a recalled episode, its
+      summary, notes, threads and sections; any note written today (the four
+      needed parts the rest missed were all today's); nothing of an entity left
+      with only its name.
+- [x] Notes find the conversations they came from: a reached note (at most 3)
+      searches its day's chunks with a line by whoever told it, nearest by
+      vector, one chunk, weighing 0.5. +1 needed conversation on the real pool
+      at the same precision. At weight 2, or with every reached note, it lost 3
+      needed chunks there; at most 6 lost precision.
+- [x] Episodes bring their pages (`episode` signal), and a named thing's
+      passages reach the passages they share words with (associations), shown
+      only on pages that come up anyway: when associations could raise pages,
+      the 51 they raised on the real pool held no needed part (0 of 100, 2
+      related) for 150 tokens a turn.
+- [x] Measured and left out: other wiki passages searching the chats (+1 on the
+      engineered set, precision 0.62 → 0.60 on the real pool); a floor on how
+      relevant a linked chunk must be (it cost the alias cases, whose chunks sit
+      below the reader's mean by construction); and §5's links by every passage
+      of a page rather than its name, summary and lead, which tied a person to
+      every chat their notes resembled.
+- [x] **Accept** (2026-11-30), end to end on both sets, all labelled.
+
+      | Setting | Real: chats found / precision | Real: wiki needed | Real: tokens a turn | Engineered: found / tokens |
+      | --- | ---: | ---: | ---: | ---: |
+      | §5 settings | 79/86 + 1 / 0.62 | 30/30 | 2,808 | 95/103 / 820 |
+      | **§6 shipped** | **80/86 + 1 / 0.62** | **30/30** | **1,695** | **96/103 / 352** |
+
+      "§5 settings" is this harness with none of §6's additions: whole
+      entities, no episode pages, associations or note sources (its links by a
+      page's name, summary and lead, as now). "+ 1" is a needed conversation
+      the §4 pool never held, found by both.
+      Tokens are On your mind and the episodes together: On your mind fell
+      from 2,238 to 1,116 on the real pool and from 627 to 155 on the
+      engineered set; the episodes stayed near 575 and 195. Related wiki parts
+      shown fell from 364 to 248 of 387. The engineered set's 7 remaining misses:
+      §4's shop closure told in another chat and two Japanese lines; a
+      person's answer crowded out by chats that name them (a cost of §5's
+      links); the bike's lock code (its note's source chunk ranks too low at
+      weight 0.5, and found at 2); and two conversations only a wiki passage
+      leads to (left out above).
+
+      Cost: `recollect` (both wiki passes, the cues and the chats) takes 27 ms
+      at the median (p95 40) on the lab world against 15 (p95 23) for §5; the
+      embedding requests are unchanged (two a turn).
+
+## 7. Recall that finds what the moment needs
+
+The §4–§6 pools scored recall where the tail already showed most of what a
+moment needed, so they rewarded little beyond it. Pool 2 asks the question
+directly: of what a moment needs from before the tail, how much comes back?
+
+- [x] **The set.** 448 candidate moments from three worlds (lab 180, the demo
+      world 178, sleep-lab days 4–20 90) whose line seems to point back; blind
+      Sonnet screening kept those that need something the shipped tail doesn't
+      show. Candidate chunks came from many methods and deep runs; blind judges
+      labelled each needed, related or irrelevant, then marked the lines of each
+      needed chunk that carry what is needed. A need is one chunk's marked lines
+      (needs sharing a line, from chunks the size cap overlapped, are one); it
+      is met when any of its lines is shown. Reachable: some chunk the reader
+      took in holds one of its lines; 12 needs no candidate held and 10 lines
+      the reader never heard (absent, or asleep) are out. That leaves 144 needs
+      over 83 moments. Sexual scenes and chunks were never sent to judges.
+- [x] **Where the shipped recall lost them.** 3 episodes found 74 of 144 (51%)
+      at about 620 tokens. The misses: candidates capped at 6 a vector, chunk
+      words ignored whenever vectors existed, conversations still going in other
+      chats never ranked, and 3 slots. Two thirds of the needs had a holding
+      chunk in some single cue's top 3, and nine tenths in its top 10: the cues
+      were there; the caps cut them, and the moment's context words, who is
+      speaking and the open chats were no cues at all.
+- [x] **One score** (`RECALL_WEIGHTS`, [messaging](messaging.md#chat-search)).
+      Features of every chunk heard in 72 h, offline: z on the reader's curve
+      for each query vector, BM25 for the concern's words and for the context's,
+      age, same chat, whether and how lately the person speaking spoke in it,
+      still open. A logistic model, cross-validated by moment, found 90% at 10
+      chunks; trained on two worlds and tested on the third, 90–92%. Its
+      weights, rounded by hand and checked again, ship as a weighted sum, so no
+      model runs. Ablated, no single cue carried it except the concern's words
+      (−5 points); the line search, the vectors with speaker names, and
+      neighbouring chunks added nothing at equal tokens.
+- [x] **Measured and left out.** Per-line vectors (the best line's z ranked no
+      better than the chunk's: 53 vs 47 at 3, 74 vs 77 at 10); line retrieval
+      with windows (82% at 1,450 tokens, 90% only past 3,000); every cue's own
+      top picks reserved (+1–2 points for 100–300 tokens); neighbours of the
+      best chunks (fewer needs than more chunks at the same tokens). Fusing the
+      same cues by reciprocal rank instead found 2 points fewer at 8 chunks: the
+      gain is the candidates and the cues more than the sum.
+- [x] **Accept** (2026-12-01), end to end with the production code on all 83
+      moments (`findEpisodes` and `recollect` replaying each world's database to
+      the moment):
+
+      | Setting | Needs found | Tokens a turn | Episodes | Labelled shown: needed or related |
+      | --- | ---: | ---: | ---: | ---: |
+      | 3 episodes, 1,500 tokens (§6) | 74/144 (51%) | 620 | 2.4 | 84% |
+      | **10 episodes, 2,200 tokens** | **131/144 (91%)** | **1,911** | **4.8** | **72%** |
+
+      Lab 86%, demo 92%, sleep lab 94% of their own. The variants within a
+      need of it: no floor, a 2,600 budget, 12 episodes, age −0.3, open 2. The
+      engineered set finds 88/93 chunks and every wiki part (98/103, from 96);
+      its misses are Japanese lines with no shared words in worlds too small
+      for a vector to stand out. On 35 ordinary demo-world moments (no
+      pointing back), recall shows about 1,950 tokens in 6 episodes: the cost
+      is every turn's, not only the moments that need it. `recollect` takes
+      40 ms at the median (p95 55) on the pool's worlds.
+
+- [x] **Precision**, defined: of what recall shows beyond the chat tail, the
+      share a blind judge marked needed (N) or related (R) for that moment;
+      "needed" alone is the strict form. An item is a recalled conversation
+      chunk, counted as shown when at least half of the lines the reader heard
+      of it are, or a part On your mind shows (a summary, note, thread, section,
+      view). By count, and by tokens. Sexual content is never sent to judges and
+      is left out (30 shown chunks here, 9 for 3 episodes). Every other shown
+      chunk is labelled: the 109 the new setting brought that the pool's labels
+      lacked were labelled blind for this.
+
+      | Chats, pool 2 | Chunks shown (judged) | Needed | Needed or related |
+      | --- | ---: | ---: | ---: |
+      | 3 episodes | 268 (259) | 41% | 84% |
+      | 10 episodes | 809 (779) | 23% | 72% |
+      | 10 episodes, its best 3 | 573 (546) | 27% | 76% |
+      | 10 episodes, 4th to 10th | 236 (233) | 14% | 63% |
+
+      By tokens within two points. More recall costs precision: the 4th
+      to 10th chunks are a third as often needed as §6's three, though most
+      are still about the people or plan in play. On the held-out set, where
+      only the needed lines (and, for `superseded`, the first version) count,
+      17% of the shipped setting's episodes hold one, 34% of its best 3, 22%
+      of §6's three.
+
+- [x] **On your mind stays its size.** Ten episodes named more pages, and each
+      came up: +166 tokens a turn. Blind labels of those parts (377, beside 381
+      sampled from what both settings show): 1% needed, 8% needed or related,
+      against 12% and 38%. Pages that came up only because a recalled
+      conversation named them did worst among the shared ones too (0 of 20
+      needed): a faint memory doesn't bring what one knows about everyone in it.
+      Only the 3 strongest episodes bring their pages now (`EPISODE_PAGES`): On
+      your mind 1,450 tokens a turn (§6's 1,327); the 4 needed parts the others
+      found (3 of 108 moments) are lost.
+
+- [x] **Held out** (`recall-bench/heldout.ts`), written after the weights and
+      never tuned on: ten scenarios of each way a past line links to the moment,
+      over a busy week of everyday chats (about 45 conversations a reader can
+      tell apart), in the worlds' register (actions, faces, tics). Kinds: `far`
+      (a word or name shared, 12–70 h back, another chat), `vague` (the latest
+      line has none of its words, the lines before it do), `speaker` (the person
+      speaking asks after what they said lately), `elsewhere` (a conversation
+      still going in another chat), `same-chat` (two conversations back in this
+      chat), `crowded` (one of several on the subject, by a detail),
+      `superseded` (the latest version of a plan), `who-said` (one person's line
+      among several), `old` (past 72 h, through `recall`). Needed lines found,
+      the old ranking (§6 code) against §7, each at its best 1, 3, 5 and 10
+      chunks in 2,200 tokens:
+
+      | Chunks | §6 ranking | §7 score |
+      | ---: | ---: | ---: |
+      | 1 | 24/92 | 59/92 |
+      | 3 (§6 shipped) | 59/92 | 84/92 |
+      | 5 | 78/92 | 88/92 |
+      | 10 (§7 shipped) | 85/92 | **90/92** |
+
+      The §6 ranking missed most where its cues were missing: conversations
+      still going elsewhere (6/11 at any depth) and the same chat further
+      back (2/10 at 3). §7 at one chunk is weakest on `superseded` (1/10: the
+      first version shares the question's words; the change comes by 3, 7/10)
+      and `vague` (2/10, 10/10 by 5). Its two misses at 10: "you forgot" from
+      the person who asked for an essay 13 hours before (only the speaker
+      links it, and they had spoken since), and an address asked for as "where
+      it is", two conversations back in the same chat.
+
+- [x] **Before and after** (2026-12-01): what the migration buys, on the same 83
+      real moments and 144 reachable needs, each prompt replayed from the
+      worlds' message databases to the moment. Recall is the share of needs with
+      a marked line in the prompt; tokens are the prompt's chat history and On
+      your mind (the card, activities and situation are the same in all three
+      and left out), one estimate for every line (name and words / 4, as lines
+      render).
+
+      | Prompt | Needs found | Chat history | On your mind | Tokens a turn (median, p90) |
+      | --- | ---: | ---: | ---: | ---: |
+      | v3: every chat, last 16–20 h; whole entities | 109/144 (76%) | 5,175 | 3,078 | 8,253 (7,612, 13,690) |
+      | §6: tail, inbox, 3 episodes; focused | 73/144 (51%) | 947 | 1,345 | 2,292 (2,182, 3,331) |
+      | **§7: tail, inbox, 10 episodes; focused** | **131/144 (91%)** | **2,219** | **1,443** | **3,662 (3,518, 4,683)** |
+
+      v3 is the pooled records §1 removed, every line the reader took in from
+      the 4-hour grid point 16–20 hours back, with On your mind as whole
+      entities (the wiki ranked as now, no chat cues). §7's chat history is
+      the tail (208), the inbox (53) and the recalled episodes (1,959). Per
+      world:
+
+      | World | v3 | §6 | §7 |
+      | --- | ---: | ---: | ---: |
+      | Lab (22 needs) | 91% at 8,792 | 45% at 2,012 | 82% at 3,288 |
+      | Demo world (75) | 83% at 9,871 | 53% at 2,063 | 92% at 3,504 |
+      | Sleep lab (47) | 57% at 5,536 | 49% at 2,797 | 94% at 4,119 |
+
+      v3 found what was said in its window and nothing older; its cost grows
+      with how busy the world is (p90 14,809 chat tokens in the demo world),
+      §7's is capped (tail 2,000, recall 2,200). Against v3, §7 finds more
+      at 44% of the tokens; against §6, it finds 58 more needs for 1,370 more
+      tokens a turn.
+
+      Compute and storage, the price of searching instead of pasting:
+
+      | Cost | v3 | §6 | §7 |
+      | --- | ---: | ---: | ---: |
+      | Recall a turn (`recollect`, median / p95) | 14 / 17 ms (wiki) | 40 / 50 ms | 42 / 55 ms |
+      | Query embeddings a turn | 1 request, one text per concern | 2 requests, two per concern + the context | 2 requests, one per concern + the context |
+      | Chunk embeddings (background, §4) | none | each closed chunk once | the same |
+      | Added to the message database | none | chunks, vectors, two FTS indexes | the same |
+
+      The chunk index embeds about 990k tokens a sim day in the demo world
+      (6,156 chunks of 280 tokens in 42 sim hours, 47,725 messages) and 480k in
+      the lab: at text-embedding-3-small's $0.02 a million tokens, 2 and 1 cents
+      a sim day, against the thousands of prompt tokens a turn saved. Storage:
+      of the demo world's 128 MB `messages.sqlite`, the migration's tables are
+      71 MB (chunk vectors 49, chunk rows 16.6, the chunks' and messages' FTS
+      5.6, audiences 0.4), about 41 MB a sim day at that pace; the lab's are 31.5
+      of 53 MB. Vectors are 6 KB a chunk (1,536 floats), kept by text hash, so
+      re-embedding with the same model costs nothing.
+
+## 8. Situation notes: each character's own index (plan)
+
+People don't remember a transcript. While something happens they keep a running
+model of it (who is here, what is going on, what is at stake), cut experience
+into events where that model changes, and later find an event by that gist
+before recalling any words. The model is subjective: two people in one
+conversation keep different events of it. Kazusa's chunks are the opposite: cut
+by size and silence (75% of pool 2's chunks end at the 350-token cap,
+mid-conversation), the same for every listener, found by their raw words.
+
+**Evidence** (2026-12-01, pool 2, offline, `s8-signals` in the notes folder):
+
+- Recall's _ranking_ is saturated: open loops, shared numbers and names, time
+  words, company, one's own lines, emotion, a second hop, all added nothing over
+  the §7 score. What it shows is not: shown only their needed lines, the chunks
+  it already picks would hold 92% of needs at 800 tokens.
+- Memory cards (at most 50 words a chunk, written blind by an outside writer, no
+  moment shown): as a search cue, +5–6 points; with excerpts, 69% of needs at
+  800 tokens against 58%. Shown instead of the chat, a card states what the
+  moment needed 69% of the time and only hints at it otherwise: an index and a
+  gist, not a replacement for the words.
+- Notes written by the reader would cover what matters: the reader spoke in 98%
+  of the chunks that held a need (a median of 2 turns), and 87% of needed lines
+  were said before the reader's last turn in that chunk.
+
+**Design.** Written in the turn, by the character, from their side:
+
+- **Writing.** Each brain turn the character adds a short note of what is going
+  on for them: who, what is happening, what was decided, asked or promised, open
+  loops, at most about 40 words. It rides on the tools a turn already ends with
+  (an optional field on `send_message` and the task tools), so no extra call or
+  step: about 40–60 output tokens a turn. Activities already work this way
+  (`start_task`/`delay_task` descriptions).
+- **Storage.** One index per character:
+  `situation_notes(participant, at, chats, text)` with FTS and a vector,
+  embedded in the background like chunks. A note covers the chats the turn saw
+  since that character's previous note. Only its writer ever searches or sees
+  it.
+- **Recall.** A note matching the moment (words or vector) scores the chunks it
+  covers (`RECALL_WEIGHTS.note`), as the cards did. Rendering: the best chunks
+  in words (or excerpts, on the recall switch), and for weaker hits only the
+  note, as "you noted then", at a third of a chunk's tokens.
+- **Events.** A character's note changing subject marks an event boundary for
+  them. First as a recall unit: the lines they heard between two boundaries,
+  capped; shared chunks stay as they are. Later, if it measures better, close
+  chunks there too.
+- **Gaps.** A conversation they heard but never spoke in (2% of needed chunks)
+  has no note; nor do the 13% of needed lines said after their last turn in it.
+  The next note may cover these. If not, a background card at chunk close (a
+  cheap model, only where the reader's last note predates most of the chunk)
+  fills them.
+- **Other uses.** The night review (§1b) reads the day's notes, a few thousand
+  tokens, then the conversations they point to. In fast scenes the last notes
+  can stand in for older verbatim lines. Sleep can turn notes into dated wiki
+  notes with their source.
+
+**Risks.**
+
+- Notes are the character's reading, sometimes wrong: the words stay the truth,
+  and a note is only an index and a gist.
+- Notes can repeat or become a verbal tic. They are never shown to anyone else
+  or quoted back as speech.
+- The field adds schema tokens to every turn, and characters may skip it: fill
+  rate is the first measure.
+- Writing notes may change how characters talk. The conversation lab checks
+  voice and drift.
+
+**Steps** (one PR each, each measured before the next):
+
+- [ ] Notes written and stored, shown in the web client, used by nothing:
+      measure fill rate, length, repetition, and the extra output tokens and
+      latency, on the lab.
+- [ ] Notes as a recall cue and gist. A new pool from a lab run with notes on,
+      labelled as pool 2: needs found at 600, 800, 1,200 and 2,000 tokens, with
+      and without notes; how often a note states what was needed (cards: 69%);
+      held-out set too.
+- [ ] Events from notes as a recall unit, against size-cut chunks, the same way.
+- [ ] §1b on notes: the sleep lab's night after a busy day.
 
 ## Things to explore
 
@@ -430,15 +879,7 @@ yardstick: working memory holds a situation model, not a transcript; events are
 cut at boundaries; recall is cue-driven, spreads through associations and brings
 neighbouring moments with it; episodes become knowledge in sleep.
 
-- **A situation model the brain keeps.** Each turn the character also writes a
-  line or two of what they think is happening in the conversation (no extra
-  call, some 30–60 output tokens). It is their own read, so two people can
-  disagree. Uses: continuity in fast scenes as gist instead of minutes of
-  verbatim tail (letting the tail shrink again); an event boundary for chunk
-  cuts when the note changes subject; a query concern for recall; a one-line
-  gist for the chunk it covers. Activities already work this way
-  (`start_task`/`delay_task` descriptions). Watch for repeated or drifting
-  notes, and for the notes becoming a verbal tic.
+- **A situation model the brain keeps.** Planned in §8.
 - **Chunks cut at events.** Close a chunk at a change of subject or of who is
   present (and, with the situation model, when the note changes), not at 350
   tokens: 84% of lab chunks close at the cap mid-conversation, which is what the
@@ -475,9 +916,9 @@ neighbouring moments with it; episodes become knowledge in sleep.
 - **The tail's cap.** The tail now has 2,000 tokens of its own (it used to get
   the card's size). Is that the right size when a busy scene fills it and the
   host's budget is tight?
-- **How far back passive recall reaches.** 72 sim hours with a 24 h half-life;
-  older matters come back through `recall`, the wiki, and (later) consolidated
-  episodes. Is that enough for week-old promises?
+- **How far back passive recall reaches.** 72 sim hours, older chunks fainter by
+  `ln(1 + hours)` (§7); older matters come back through `recall`, the wiki, and
+  (later) consolidated episodes. Is that enough for week-old promises?
 - **What a precision target is.** Hits come first; recall's precision is
   0.55–0.70 on the real pool. How much irrelevant recall a character tolerates
   before it shows in their replies is for the conversation lab to say.

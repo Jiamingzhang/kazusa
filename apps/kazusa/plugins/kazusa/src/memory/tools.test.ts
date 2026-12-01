@@ -159,12 +159,34 @@ describe("recall", () => {
       {
         agentId: "mara-vell",
         query: expect.objectContaining({
-          entities: expect.arrayContaining([
-            expect.objectContaining({ id: "hope-marrow" }),
-          ]),
+          speakers: ["hope-marrow", "user:hope-marrow"],
         }),
       },
     ]);
+  });
+
+  it("searches chats as passive recall does: pages they see, no fading", async () => {
+    const asked: Array<{ query: Record<string, unknown> }> = [];
+    registerMemory(api as never, {
+      clock: { time: () => NOW },
+      episodes: (_agentId, query) => {
+        asked.push({ query: query });
+        return [];
+      },
+    });
+    await call("recall", "mara-vell", {
+      query: "who was at Highgate Square about the Tide Tax?",
+    });
+    const [{ query }] = asked;
+    const ids = (key: string) =>
+      (query[key] as { id: string }[]).map((entry) => entry.id);
+    // Highgate Square is the hill's: only the ward its name holds is hers.
+    expect(ids("pages")).toEqual(
+      expect.arrayContaining(["highgate", "tide_tax"]),
+    );
+    expect(ids("pages")).not.toContain("highgate_square");
+    // Her chat history is hers to scroll: nothing fades.
+    expect(query.recency).toBeUndefined();
   });
 
   it("does not reach secrets or others' minds", async () => {
@@ -203,7 +225,7 @@ describe("passive recall", () => {
     const request = {
       agentId: "mara-vell",
       stimulus: [
-        "- [Hope `hope-marrow` 09:00] (chat:group:dock): What about the Tide Tax, Saltmere?",
+        "- [Hope `hope-marrow` 09:00] (chat:group:dock): What about the Tide Tax, Saltmere? Highgate Square?",
         "- [Oswin `oswin-hale` 09:01] (chat:direct:oswin-hale): Crates at noon.",
         "- [Hope `hope-marrow` 09:02] (chat:group:dock): And the bell?",
       ].join("\n"),
@@ -212,7 +234,7 @@ describe("passive recall", () => {
       now: NOW,
     };
     const found = await service.prefetch(request, {
-      episodes: { count: 3, tokens: 900, hours: 72, halfLifeHours: 24 },
+      episodes: { count: 3, tokens: 900, hours: 72 },
     });
     expect(found.episodes).toEqual([episode]);
     expect(asked).toEqual([
@@ -222,32 +244,30 @@ describe("passive recall", () => {
           // Each chat's lines, newest first, and what they are doing, each
           // on its own: a long chat can't take the words of a short one.
           texts: [
-            "And the bell?\nWhat about the Tide Tax, Saltmere?",
+            "And the bell?\nWhat about the Tide Tax, Saltmere? Highgate Square?",
             "Crates at noon.",
             "Counting crates at the dock",
           ],
-          // Who is here keeps their own id; what was named, matched by name.
-          seeds: [
-            expect.objectContaining({ id: "hope-marrow" }),
-            { id: "user:alex", names: [] },
-            expect.objectContaining({ id: "oswin-hale" }),
-          ],
-          entities: expect.arrayContaining([
-            expect.objectContaining({
-              id: "saltmere",
-              names: expect.arrayContaining(["Saltmere"]),
-            }),
+          // Who spoke last, and where: what they said lately counts.
+          speakers: ["hope-marrow"],
+          chatId: "group:dock",
+          // What it names, of what they can see, followed to their chats
+          // too (§5).
+          pages: expect.arrayContaining([
+            expect.objectContaining({ id: "saltmere" }),
+            expect.objectContaining({ id: "tide_tax" }),
           ]),
-          recency: {
-            now: NOW,
-            since: NOW - 72 * 3_600_000,
-            halfLifeMs: 24 * 3_600_000,
-          },
+          recency: { now: NOW, since: NOW - 72 * 3_600_000 },
           limits: { maxEpisodes: 3 },
         },
         options: { budget: 900 },
       },
     ]);
+    // Highgate Square is the hill's: she knows only of the ward its name
+    // holds, so the square's name never searches her chats.
+    const { query } = asked[0] as { query: { pages: { id: string }[] } };
+    expect(query.pages.map((page) => page.id)).toContain("highgate");
+    expect(query.pages.map((page) => page.id)).not.toContain("highgate_square");
     // Only a brain turn asks: no option, no search.
     asked.length = 0;
     expect((await service.prefetch(request)).episodes).toBeUndefined();
@@ -309,36 +329,34 @@ describe("a turn's query embeddings", () => {
       background: "Counting crates at the dock",
       now: NOW,
     };
-    const spoken = [
-      "Hope: What about the Tide Tax?",
-      "Oswin: Crates at noon.",
+    const concerns = [
+      "What about the Tide Tax?",
+      "Crates at noon.",
       "Counting crates at the dock",
     ];
     const isQuery = (input: string[]) =>
       input.some((text) => text.includes("Tide Tax") || text.includes("noon"));
     service.warm(request);
     await vi.waitFor(() => expect(asked.filter(isQuery)).toHaveLength(1));
-    // Each concern as chat chunks are embedded, and as words alone for the
-    // wiki (the same text asked once).
-    const handoff = [...spoken, "What about the Tide Tax?", "Crates at noon."];
+    // Each concern's words, for the wiki and the chats.
+    const handoff = concerns;
     expect(asked.filter(isQuery)).toEqual([handoff]);
     await service.prefetch(request, {
       episodes: {
         count: 3,
         tokens: 900,
         hours: 72,
-        halfLifeHours: 24,
         context: ["Mara: The bell rang twice."],
       },
     });
     // The turn asks only for what warm couldn't know: the moment in context.
     const moment = "Mara: The bell rang twice.\nHope: What about the Tide Tax?";
     expect(asked.filter(isQuery)).toEqual([handoff, [moment]]);
-    // And the chats search by the named lines warm started.
+    // And the chats search by the concerns warm started.
     expect(searched).toEqual([
       {
         model: "m",
-        byText: spoken.map((text) => Float32Array.from([text.length, 1])),
+        byText: concerns.map((text) => Float32Array.from([text.length, 1])),
         extra: [Float32Array.from([moment.length, 1])],
       },
     ]);

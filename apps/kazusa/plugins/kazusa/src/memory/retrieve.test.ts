@@ -10,9 +10,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MemoryIndex } from "./index.ts";
+import { recollect, type ChatReader } from "./recollect.ts";
 import { renderOnYourMind, renderRoster } from "./render.ts";
 import {
   brainRequest,
+  linkedPages,
   retrieve,
   searchText,
   sendersOf,
@@ -377,6 +379,213 @@ describe("vectors", () => {
       }).map(({ id }) => id);
     expect(near([0, 1])).toContain("past_and_present");
     expect(near([1, 0])).not.toContain("gehenna_cellar");
+  });
+});
+
+describe("pages followed to their chats (§5)", () => {
+  /** Every passage a vector of its own: its position in this list. */
+  const passages: string[] = [];
+  const embedAll = (): void => {
+    index.world();
+    index.personal("kazusa");
+    index.personal("natsu");
+    const texts = index.unembedded(
+      ["world", "agent:kazusa", "agent:natsu"],
+      1_000,
+    );
+    passages.push(...texts);
+    index.addVectors(texts.map((text, i) => [text, [i + 1, 1]] as const));
+  };
+  const textsOf = (vectors: readonly Float32Array[] = []): string[] =>
+    vectors.map((vector) => passages[vector[0] - 1]);
+  const link = (text: string, agentId = "kazusa", skip?: Set<string>) =>
+    linkedPages(index, { agentId, now: NOW }, text, skip);
+
+  it("names only pages they can see, never their own or a day", () => {
+    write(
+      "agents/kazusa/wiki/days/2026-10-24.md",
+      "---\nname: Saturday the 24th\n---\nA long day.\n",
+    );
+    const ids = link(
+      "Kazusa Kyouyama saw Natsu at the Gehenna Cellar with the Prefect Team on Saturday the 24th",
+    ).map((page) => page.id);
+    expect(ids).toEqual(expect.arrayContaining(["natsu", "prefects"]));
+    expect(ids).not.toContain("gehenna_cellar");
+    expect(ids).not.toContain("kazusa");
+    expect(ids).not.toContain("2026-10-24");
+    // Who is in front of them is a seed already.
+    expect(
+      link("Natsu and the Prefect Team", "kazusa", new Set(["natsu"])).map(
+        (page) => page.id,
+      ),
+    ).toEqual(["prefects"]);
+  });
+
+  it("carries only the passages their depth lets them read", () => {
+    embedAll();
+    const prefects = link("the Prefect Team").find(
+      (page) => page.id === "prefects",
+    );
+    // Heard of: the lead, not the inner workings.
+    expect(textsOf(prefects?.vectors).join(" ")).toContain("discipline");
+    expect(textsOf(prefects?.vectors).join(" ")).not.toContain("ledgers");
+    // Their own page of a thing, never another character's; and what a page
+    // is, not its sections, which are moments of their own (§6).
+    const sweets = link("the Sweets Club").find((page) => page.id === "sweets");
+    expect(textsOf(sweets?.vectors).join(" ")).not.toContain("macaron");
+    const hers = link("the Sweets Club", "natsu").find(
+      (page) => page.id === "sweets",
+    );
+    expect(textsOf(hers?.vectors).join(" ")).toContain("Sweets Club");
+    expect(textsOf(hers?.vectors).join(" ")).not.toContain("macaron");
+  });
+
+  it("reads a name in a chunk as the wiki does", () => {
+    const [natsu] = link("Natsu Yutori");
+    expect(natsu.names).toEqual(
+      expect.arrayContaining(["Natsu Yutori", "Natsu"]),
+    );
+    expect(natsu.mentions?.("I saw Natsu at lunch")).toBe(true);
+    expect(natsu.mentions?.("natsu is a season")).toBe(false);
+  });
+});
+
+describe("one recall (§6)", () => {
+  const nameOf = (id: string) => index.world().pages.get(id)?.name;
+  const focusOn = (stimulus: string, seeds: string[] = [], now = NOW): string =>
+    renderOnYourMind(
+      retrieve(index, { agentId: "kazusa", stimulus, seeds, now }),
+      {
+        maxTokens: 8000,
+        estimate: (text) => Math.ceil(text.length / 4),
+        nameOf,
+        focus: { now },
+      },
+    ).text;
+
+  it("shows who is in front of them with every note and thread, not their long view", () => {
+    const text = focusOn("hello", ["natsu"]);
+    expect(text).toContain("Old note.");
+    expect(text).toContain("Stop her saying Cath Palug.");
+    expect(text).not.toContain("Philosophical troublemaker.");
+  });
+
+  it("shows of anything else only what the cues reached, or was noted today", () => {
+    const reached = focusOn("will Angel 24 drop the strawberry milk?");
+    expect(reached).toContain("might drop strawberry milk");
+    expect(reached).not.toContain("Old note.");
+    // On the 24th, that note is today's: it shows though nothing asked.
+    const today = focusOn("hello", [], Date.parse("2026-10-24T20:00:00Z"));
+    expect(today).toContain("might drop strawberry milk");
+    expect(today).not.toContain("Older note.");
+    // A page with nothing to show but its name isn't shown at all.
+    expect(today).not.toContain("Kivotos");
+  });
+
+  it("sends a note the cues reached to find the conversation it came from", () => {
+    const asked: Array<Parameters<ChatReader>[1]> = [];
+    const chats: ChatReader = (_agentId, query) => {
+      asked.push(query);
+      return [];
+    };
+    recollect(
+      index,
+      chats,
+      {
+        agentId: "kazusa",
+        stimulus: "will Angel 24 drop the strawberry milk?",
+        now: NOW,
+      },
+      undefined,
+      { episodes: {} },
+    );
+    const sources = (asked[0]?.pages ?? []).filter((page) => page.source);
+    expect(sources).toEqual([
+      expect.objectContaining({
+        words: expect.stringContaining("strawberry milk"),
+        source: {
+          from: Date.parse("2026-10-24T00:00:00Z"),
+          to: Date.parse("2026-10-25T00:00:00Z"),
+          speakers: ["natsu", "user:natsu"],
+        },
+      }),
+    ]);
+    // An unreached note searches nothing.
+    expect(JSON.stringify(sources)).not.toContain("Old note");
+  });
+
+  it("counts a reached own page or linked section as reached", () => {
+    // Their own page with no world page: its name-and-summary passage is
+    // their view.
+    write(
+      "agents/kazusa/wiki/concepts/rooftop.md",
+      "---\nname: Rooftop Garden\nsummary: Where I eat alone.\n---\nTomatoes in buckets, and a bench nobody else knows about.\n",
+    );
+    expect(focusOn("the Rooftop Garden")).toContain("Tomatoes in buckets");
+    // A section whose reached bullet links a page reads as rendered.
+    write(
+      "agents/kazusa/wiki/concepts/bell_tower.md",
+      "---\nname: Bell Tower\n---\nOld and loud.\n\n## Rules\n\nOnly [[natsu]] may ring the bell after the evening service ends.\n",
+    );
+    expect(
+      focusOn("who may ring the bell after the evening service"),
+    ).toContain("Only Natsu Yutori may ring the bell");
+  });
+
+  it("keeps a page's vectors searching the chats when the stimulus has none", () => {
+    const asked: Array<Parameters<ChatReader>[1]> = [];
+    recollect(
+      index,
+      (_agentId, query) => {
+        asked.push(query);
+        return [];
+      },
+      { agentId: "kazusa", stimulus: "the Prefect Team", now: NOW },
+      { model: "test/one", plain: [undefined] },
+      { episodes: {} },
+    );
+    expect(asked[0]?.vectors).toEqual({
+      model: "test/one",
+      byText: [undefined],
+    });
+  });
+
+  it("brings up the pages a recalled conversation names, if they can see them", () => {
+    const found = retrieve(index, {
+      agentId: "kazusa",
+      stimulus: "xyzzy",
+      now: NOW,
+      recalled: ["We met the Prefect Team by the Gehenna Cellar."],
+    });
+    expect(found.find((entity) => entity.id === "prefects")?.signals).toContain(
+      "episode",
+    );
+    expect(found.map((entity) => entity.id)).not.toContain("gehenna_cellar");
+  });
+
+  it("reaches what a named thing's own text brings to mind, raising nothing", () => {
+    write(
+      "world/concepts/corner_dairy.md",
+      "---\nknown: { everyone: knows }\n---\n# Corner Dairy\n\nSells strawberry milk to Angel 24 by the crate.\n",
+    );
+    const found = retrieve(index, {
+      agentId: "kazusa",
+      stimulus: "meet me at the Corner Dairy",
+      now: NOW,
+    });
+    const natsu = found.find((entity) => entity.id === "natsu");
+    expect(natsu?.reached).toEqual(
+      expect.arrayContaining([expect.stringContaining("strawberry milk")]),
+    );
+    expect(natsu?.signals).not.toContain("graph");
+    expect(
+      retrieve(index, {
+        agentId: "kazusa",
+        stimulus: "meet me at the Corner Dairy",
+        now: NOW,
+        associations: false,
+      }).find((entity) => entity.id === "natsu")?.reached,
+    ).toBeUndefined();
   });
 });
 
