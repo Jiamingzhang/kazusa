@@ -138,7 +138,7 @@ vi.mock("@discordjs/core", async (importOriginal) => {
   return { ...actual, Client: FakeClient };
 });
 
-const { discordTransport, LINK_CODE, readable, webhookName } =
+const { discordTransport, LINK_CODE, readable, webhookName, withMentions } =
   await import("./discord.ts");
 
 const handlers = {
@@ -225,6 +225,70 @@ describe("webhookName", () => {
   });
 });
 
+describe("withMentions", () => {
+  it("mentions whoever a line names with @, longest names first, and no one else", () => {
+    const names = new Map([
+      ["🍂かつ🍁", "111"],
+      ["kas", "222"],
+      ["kasumi", "333"],
+    ]);
+    expect(
+      withMentions(
+        "@🍂かつ🍁 I'll call you! @Kasumi, @kas. me@kas.com @nobody",
+        names,
+      ),
+    ).toEqual({
+      text: "<@111> I'll call you! <@333>, <@222>. me@kas.com @nobody",
+      users: ["111", "333", "222"],
+    });
+  });
+
+  it("pings inside Japanese text, never a shared name, a link or code", () => {
+    const names = new Map([
+      ["かつ", "111"],
+      ["alex", ""],
+      ["kas", "222"],
+    ]);
+    expect(
+      withMentions(
+        "ねえ@かつさん! @alex `@kas` https://x.com/@kas <@9> @kas",
+        names,
+      ),
+    ).toEqual({
+      text: "ねえ<@111>さん! @alex `@kas` https://x.com/@kas <@9> <@222>",
+      users: ["111", "222"],
+    });
+  });
+});
+
+describe("withMentions edges", () => {
+  it("matches once, the longest name first, and keeps a name that pings nobody whole", () => {
+    const names = new Map([
+      ["ann marie", ""],
+      ["ann", "111"],
+      ["alexander the great", "123456789012345678"],
+      ["123456789012345678", "999"],
+    ]);
+    expect(
+      withMentions(
+        "@Ann Marie and @Ann; @Alexander the Great\n```\nconst a = `@Ann`;\n```",
+        names,
+      ),
+    ).toEqual({
+      text: "@Ann Marie and <@111>; <@123456789012345678>\n```\nconst a = `@Ann`;\n```",
+      users: ["111", "123456789012345678"],
+    });
+  });
+
+  it("stays within what Discord takes, never splitting a mention", () => {
+    const names = new Map([["ann", "123456789012345678"]]);
+    const { text, users } = withMentions(`${"a".repeat(1990)} @Ann`, names);
+    expect(text.length).toBeLessThanOrEqual(2000);
+    expect(text).not.toContain("<@1234");
+    expect(users).toEqual([]);
+  });
+});
+
 describe("readable", () => {
   it("names mentions instead of numbering them", () => {
     expect(
@@ -250,6 +314,71 @@ describe("readable", () => {
         >[0]["mentions"],
       }),
     ).toBe("hi @$&");
+  });
+});
+
+describe("readable replies", () => {
+  type Data = Parameters<typeof readable>[0];
+  it("puts whom a reply answers up front as an @ tag", () => {
+    // A character's post: the webhook's name, without webhookName's joiners.
+    expect(
+      readable({
+        content: "same here",
+        mentions: [],
+        referenced_message: {
+          webhook_id: "9",
+          author: { id: "9", username: "Kazu\u200dsa", global_name: null },
+        },
+      } as unknown as Data),
+    ).toBe("@Kazusa same here");
+    // A person's: their nickname when the reply pings them.
+    expect(
+      readable({
+        content: "ok",
+        mentions: [
+          {
+            id: "1",
+            username: "a",
+            global_name: "Ann",
+            member: { nick: "Annie" },
+          },
+        ],
+        referenced_message: {
+          author: { id: "1", username: "a", global_name: "Ann" },
+        },
+      } as unknown as Data),
+    ).toBe("@Annie ok");
+    // Already tagged at the start: left as is.
+    expect(
+      readable({
+        content: "<@1> ok",
+        mentions: [{ id: "1", username: "a", global_name: "Ann" }],
+        referenced_message: {
+          author: { id: "1", username: "a", global_name: "Ann" },
+        },
+      } as unknown as Data),
+    ).toBe("@Ann ok");
+    // A longer name that only starts like the tag is not the tag.
+    expect(
+      readable({
+        content: "@Annie ok",
+        mentions: [],
+        referenced_message: {
+          author: { id: "1", username: "a", global_name: "Ann" },
+        },
+      } as unknown as Data),
+    ).toBe("@Ann @Annie ok");
+    // A reply that is only a picture stays empty, so it isn't a line.
+    expect(
+      readable({
+        content: "",
+        mentions: [],
+        referenced_message: {
+          webhook_id: "9",
+          author: { id: "9", username: "Kazusa", global_name: null },
+        },
+      } as unknown as Data),
+    ).toBe("");
   });
 });
 

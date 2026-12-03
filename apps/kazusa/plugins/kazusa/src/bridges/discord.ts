@@ -79,12 +79,82 @@ const statusOf = (error: unknown): number | undefined =>
     ? Number(error.status)
     : undefined;
 
+/** Names kept per channel for mentions, the newest first to stay. */
+const MAX_PEOPLE_NAMES = 500;
+
 /** The webhook the bot keeps in each linked channel to post as characters. */
 const WEBHOOK_NAME = "Kazusa";
 
-/** A message's text as people read it: mentions by name, not by number. */
+/**
+ * What a mention is never written into: fenced and inline code, links and
+ * Discord's own tags.
+ */
+const KEPT_AS_IS = /(```[\s\S]*?```|`[^`]*`|\b[a-z][\w+.-]*:\/\/\S+|<[^>]*>)/i;
+
+/** The most Discord takes in one message. */
+const MAX_CONTENT = 2_000;
+
+/**
+ * A line as Discord should get it: `@Name` for someone who has written in the
+ * channel becomes a mention of them (`<@id>`), so they are pinged as they asked
+ * to be (2026-12-03: `@🍂かつ🍁` went out as plain text). `names` is every name
+ * they go by, lower case, to their id; an empty id is a name that pings nobody
+ * (two people share it, or a character goes by it). One pass, the longest name
+ * first, so "@Kas" never takes "@Kasumi"'s place and nothing is matched twice.
+ * Only ASCII letters bound a name, so `ねえ@かつさん` still pings, and an e-mail
+ * address never does; code and links are left as written. Cut to what Discord
+ * takes, a mention never split.
+ */
+export function withMentions(
+  text: string,
+  names: ReadonlyMap<string, string>,
+): { readonly text: string; readonly users: readonly string[] } {
+  const users = new Set<string>();
+  const alternatives = [...names.keys()]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = alternatives.length
+    ? new RegExp(
+        `(?<![A-Za-z0-9_.])@(${alternatives.join("|")})(?![A-Za-z0-9_])`,
+        "giu",
+      )
+    : undefined;
+  let out = pattern
+    ? text
+        .split(KEPT_AS_IS)
+        .map((part, at) =>
+          at % 2
+            ? part
+            : part.replace(pattern, (match: string, name: string) => {
+                const id = names.get(name.toLowerCase());
+                if (!id) return match;
+                users.add(id);
+                return `<@${id}>`;
+              }),
+        )
+        .join("")
+    : text;
+  if (out.length > MAX_CONTENT) {
+    let cut = MAX_CONTENT - 1;
+    const open = out.lastIndexOf("<@", cut);
+    if (open >= 0 && out.indexOf(">", open) >= cut) cut = open;
+    out = `${out.slice(0, cut).trimEnd()}…`;
+    for (const id of users) if (!out.includes(`<@${id}>`)) users.delete(id);
+  }
+  return { text: out, users: [...users] };
+}
+
+/**
+ * A message's text as people read it: mentions by name, not by number, and a
+ * reply as `@Name` up front, naming whom it answers (a character's post is a
+ * webhook's, under the name it posted as).
+ */
 export function readable(
-  data: Pick<GatewayMessageCreateDispatchData, "content" | "mentions">,
+  data: Pick<
+    GatewayMessageCreateDispatchData,
+    "content" | "mentions" | "referenced_message"
+  >,
 ): string {
   let text = data.content;
   for (const user of data.mentions) {
@@ -94,7 +164,20 @@ export function readable(
     text = text.replaceAll(`<@${user.id}>`, () => `@${name}`);
     text = text.replaceAll(`<@!${user.id}>`, () => `@${name}`);
   }
-  return text;
+  const answered = data.referenced_message?.author;
+  // A reply that is only a picture or a sticker has no words to tag.
+  if (!answered || !text.trim()) return text;
+  const name = data.referenced_message?.webhook_id
+    ? // `webhookName`'s joiners are not part of a character's name.
+      answered.username.replaceAll("\u200d", "")
+    : (data.mentions.find((user) => user.id === answered.id)?.member?.nick ??
+      answered.global_name ??
+      answered.username);
+  const tag = `@${name}`;
+  const tagged =
+    text.toLowerCase().startsWith(tag.toLowerCase()) &&
+    !/^[A-Za-z0-9_]/.test(text.slice(tag.length));
+  return tagged ? text : `${tag} ${text}`;
 }
 
 /**
@@ -117,6 +200,33 @@ export function discordTransport(
   const client = new Client({ rest, gateway });
   const webhooks = new Map<string, Promise<{ id: string; token: string }>>();
   let applicationId: string | undefined;
+  /**
+   * Each channel's people by every name they go by, for `withMentions`: a name
+   * two people go by maps to "" and pings nobody. The newest few hundred.
+   */
+  const people = new Map<string, Map<string, string>>();
+  /** Names characters post under in each channel: never a ping. */
+  const posters = new Map<string, Set<string>>();
+  const remember = (
+    channelId: string,
+    id: string,
+    names: ReadonlyArray<string | null | undefined>,
+  ) => {
+    const known =
+      people.get(channelId) ??
+      people.set(channelId, new Map<string, string>()).get(channelId)!;
+    for (const raw of names) {
+      const name = raw?.trim().toLowerCase();
+      if (!name) continue;
+      const before = known.get(name);
+      known.delete(name);
+      known.set(name, before === undefined || before === id ? id : "");
+    }
+    for (const name of known.keys()) {
+      if (known.size <= MAX_PEOPLE_NAMES) break;
+      known.delete(name);
+    }
+  };
 
   /** The bot's own webhook in a channel, made the first time it's needed. */
   /** Webhooks found or made, as opposed to still being looked up. */
@@ -307,6 +417,17 @@ export function discordTransport(
             });
           return;
         }
+        remember(data.channel_id, data.author.id, [
+          data.member?.nick,
+          data.author.global_name,
+          data.author.username,
+        ]);
+        for (const user of data.mentions)
+          remember(data.channel_id, user.id, [
+            user.member?.nick,
+            user.global_name,
+            user.username,
+          ]);
         handlers.line({
           channelId: data.channel_id,
           messageId: data.id,
@@ -355,15 +476,28 @@ export function discordTransport(
     async post(channelId, line) {
       const execute = async () => {
         const hook = await webhookFor(channelId);
+        const own =
+          posters.get(channelId) ??
+          posters.set(channelId, new Set()).get(channelId)!;
+        own.add(line.name.trim().toLowerCase());
+        // A person who shares a character's name isn't pinged when characters
+        // name each other: those names are matched, and ping nobody.
+        const { text, users } = withMentions(
+          line.text,
+          new Map([
+            ...(people.get(channelId) ?? []),
+            ...[...own].map((name) => [name, ""] as const),
+          ]),
+        );
         await client.api.webhooks.execute(hook.id, hook.token, {
           // Answered once Discord has kept the message, so a line it didn't
           // keep fails here rather than passing for posted.
           wait: true,
-          content: line.text,
+          content: text,
           username: webhookName(line.name),
           ...(line.avatarUrl ? { avatar_url: line.avatarUrl } : {}),
-          // A character never pings anyone, @everyone included.
-          allowed_mentions: { parse: [] },
+          // A character pings only who it names, never @everyone or a role.
+          allowed_mentions: { parse: [], users: users.slice(0, 100) },
         });
       };
       try {
