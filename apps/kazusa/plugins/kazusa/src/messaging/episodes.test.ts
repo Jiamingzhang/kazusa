@@ -1207,7 +1207,7 @@ describe("episode links (§5)", () => {
     ]);
   });
 
-  it("joins the episodes of one conversation that a chunk between them links", async () => {
+  it("shows chunks of one conversation together, each taking its own slot", async () => {
     const trio = ["alice", "bob", "dana"];
     const store = await storeOf([
       said("bob", "huddle:kiln", trio, -40, long("the kiln is heating up")),
@@ -1240,10 +1240,19 @@ describe("episode links (§5)", () => {
       cut.unshift(chunk);
     expect(cut).toHaveLength(3);
     expect(cut[0].lastSequence).toBeLessThan(cut[2].firstSequence);
-    const found = findEpisodes(
+    // Two slots: the kiln's two best chunks, shown as one episode.
+    const two = findEpisodes(
       store,
       "alice",
       { texts: ["kiln heating glaze"], limits: { maxEpisodes: 2 } },
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(two.map((episode) => episode.chatId)).toEqual(["huddle:kiln"]);
+    // A slot each: the pottery chat comes in after all three of the kiln's.
+    const found = findEpisodes(
+      store,
+      "alice",
+      { texts: ["kiln heating glaze"], limits: { maxEpisodes: 4 } },
       Number.MAX_SAFE_INTEGER,
     );
     expect(found.map((episode) => episode.chatId).sort()).toEqual([
@@ -1255,7 +1264,7 @@ describe("episode links (§5)", () => {
     ).toHaveLength(4);
   });
 
-  it("counts episodes, not the chunks that join one", async () => {
+  it("counts chunks, so a long conversation can't fill every slot", async () => {
     const trio = ["alice", "bob", "dana"];
     const store = await storeOf([
       said("bob", "huddle:kiln", trio, -30, long("careful with the kiln")),
@@ -1270,16 +1279,60 @@ describe("episode links (§5)", () => {
       ),
     ]);
     store.closeQuiet(T0 + 2 * HOUR);
-    const found = findEpisodes(
+    const cut: number[] = [];
+    for (
+      let chunk = store.lastClosed("huddle:kiln");
+      chunk;
+      chunk = store.chunkBefore(chunk)
+    )
+      cut.unshift(chunk.n);
+    expect(cut.length).toBeGreaterThan(1);
+    // One slot: one chunk of the kiln conversation, not all of it.
+    const one = findEpisodes(
       store,
       "alice",
-      { texts: ["the kiln"], limits: { maxEpisodes: 2 } },
+      { texts: ["the kiln"], limits: { maxEpisodes: 1 } },
       Number.MAX_SAFE_INTEGER,
     );
-    // The two chunks the cap cut are one episode; the second is the other chat.
-    expect(found.map((episode) => episode.chatId).sort()).toEqual([
-      "group:pottery",
-      "huddle:kiln",
+    expect(one).toHaveLength(1);
+    expect(one[0].lines.length).toBeLessThan(3);
+  });
+
+  it("lets a chunk that repeats one already chosen give way, keeping the best score", async () => {
+    const trio = ["alice", "bob", "dana"];
+    const again =
+      "the kiln broke again, the kiln broke again, nobody fixed the kiln";
+    const store = await storeOf([
+      said("bob", "huddle:one", trio, -300, again),
+      said("bob", "huddle:two", trio, -250, again),
+      said(
+        "dana",
+        "group:pottery",
+        trio,
+        -200,
+        "the kiln gets a new coil on friday",
+      ),
+      // A weak match far down, as a real pool has many.
+      said("dana", "group:misc", trio, -150, long("someone said kiln once")),
     ]);
+    store.closeQuiet(T0 + 2 * HOUR);
+    const pick = (diversity: number) =>
+      findEpisodes(
+        store,
+        "alice",
+        { texts: ["the kiln"], limits: { maxEpisodes: 2, diversity } },
+        Number.MAX_SAFE_INTEGER,
+      );
+    const plain = pick(0);
+    expect(plain.map((episode) => episode.chatId).sort()).toEqual([
+      "huddle:one",
+      "huddle:two",
+    ]);
+    const diverse = pick(1);
+    expect(diverse.map((episode) => episode.chatId)).toContain("group:pottery");
+    expect(diverse).toHaveLength(2);
+    // An episode still scores as its best chunk, not as the penalised pick.
+    const best = Math.max(...plain.map((episode) => episode.score));
+    expect(Math.max(...diverse.map((episode) => episode.score))).toBe(best);
   });
 });

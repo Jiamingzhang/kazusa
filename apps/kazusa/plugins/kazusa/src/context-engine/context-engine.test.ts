@@ -322,6 +322,53 @@ describe("Context assembly", () => {
     );
   });
 
+  it("leaves out a chat whose latest line came to mind, unless it waits on a reply", async () => {
+    const said = line(
+      "See you at four.",
+      "bob",
+      NOW,
+      "agent:alice:chat:direct:bob",
+    );
+    const asked = line(
+      "Come by later?",
+      "carol",
+      NOW,
+      "agent:alice:chat:direct:carol",
+    );
+    const result = await assemble({
+      episodes: [{ lines: [said] }, { lines: [asked] }],
+      inbox: [
+        row({
+          sessionKey: "agent:alice:chat:direct:bob",
+          last: { ...said, text: said.text },
+        }),
+        row({
+          sessionKey: "agent:alice:chat:direct:carol",
+          others: ["carol"],
+          last: { ...asked, text: asked.text },
+          awaiting: { sender: "carol", senderName: "CAROL", timestamp: NOW },
+        }),
+      ],
+    });
+    const inbox = contentOf(result.messages, "Your other chats");
+    expect(inbox).not.toContain("chat:direct:bob");
+    expect(inbox).toContain("chat:direct:carol");
+    // Lines still unread there keep the row: the excerpt doesn't say so.
+    const unread = await assemble({
+      episodes: [{ lines: [said] }],
+      inbox: [
+        row({
+          sessionKey: "agent:alice:chat:direct:bob",
+          last: { ...said, text: said.text },
+          unread: 2,
+        }),
+      ],
+    });
+    expect(contentOf(unread.messages, "Your other chats")).toContain(
+      "chat:direct:bob",
+    );
+  });
+
   it("glances at the other chats: newest first, read lines only, the tail's chats left out", async () => {
     const result = await assemble({
       tailChats: ["agent:alice:chat:direct:bob"],
@@ -949,7 +996,7 @@ describe("Context assembly", () => {
     });
     expect(result.messages.at(-1)).toEqual(
       user(
-        "### On your mind\n\nBob `bob` (friend): Reliable.\n\n### People you know\n\nBob `bob` (friend)",
+        "### On your mind\n\nBob `bob` (friend): Reliable.\n\nThat's what comes to mind. Use `recall` tool to remember something specific.\n\n### People you know\n\nBob `bob` (friend)",
       ),
     );
     expect(JSON.stringify((await assemble({})).messages)).not.toContain(

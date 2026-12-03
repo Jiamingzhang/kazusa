@@ -1,6 +1,11 @@
 import type { PageLink } from "../messaging/episodes.ts";
 import { DEPTHS, type Depth, type Knowledge } from "./knowledge.ts";
-import { personalScope, type MemoryIndex, type SearchHit } from "./index.ts";
+import {
+  cosine,
+  personalScope,
+  type MemoryIndex,
+  type SearchHit,
+} from "./index.ts";
 import { NAME_LIKE_WORDS, searchWords, STOPWORDS } from "./index.ts";
 import { LEVELS, type HistoryLine, type Note, type Page } from "./page.ts";
 
@@ -65,10 +70,30 @@ export interface Entity {
    * bears on the moment.
    */
   readonly reached?: readonly string[];
+  /**
+   * The reached passages beyond its name and summary, by how near each is to
+   * what the moment is about (cosine to the closest concern), best first; only
+   * those embedded, and only when the turn has query vectors. Keyword and
+   * vector hits score on scales of their own, so this one scale is what they
+   * are compared by.
+   */
+  readonly passages?: readonly ScoredPassage[];
   /** Dated world events they have seen or heard, newest first. */
   readonly history: readonly HistoryLine[];
   /** A person's groups that they know well enough to know who is in them. */
   readonly groups?: readonly string[];
+}
+
+/**
+ * A reached passage this near the moment (cosine to its closest concern) shows
+ * under its entry. Read on 308 live turns (2026-12-03): below it, passages
+ * mostly share the moment's register, not its subject.
+ */
+export const PASSAGE_FLOOR = 0.45;
+
+export interface ScoredPassage {
+  readonly text: string;
+  readonly score: number;
 }
 
 export const WEIGHTS: Readonly<Record<Signal, number>> = {
@@ -716,6 +741,35 @@ export function retrieve(
     });
   }
 
+  /**
+   * Each reached passage, but name-and-summary ones, against the concerns. One
+   * a keyword reached that has no vector to score it by (no query vectors this
+   * turn, or not embedded yet) scores at the floor: below any passage near the
+   * moment, still shown if nothing nearer is.
+   */
+  const scored = (id: string): ScoredPassage[] => {
+    const opening = new Set(
+      [personal.get(id), world.pages.get(id)].flatMap((page) =>
+        page ? [[page.name, ...page.aliases, page.summary].join(" · ")] : [],
+      ),
+    );
+    return [...(reached.get(id) ?? [])]
+      .filter((text) => !opening.has(text))
+      .map((text) => {
+        const vector = index.vectorOf(text);
+        const near = vector
+          ? vectors.filter((query) => query.length === vector.length)
+          : [];
+        return {
+          text,
+          score: near.length
+            ? Math.max(...near.map((query) => cosine(query, vector!)))
+            : PASSAGE_FLOOR,
+        };
+      })
+      .sort((a, b) => b.score - a.score);
+  };
+
   return [...scores]
     .sort((a, b) => {
       const seedA = signals.get(a[0])!.includes("seed") ? 1 : 0;
@@ -726,6 +780,7 @@ export function retrieve(
       const own = personal.get(id);
       const canon = world.pages.get(id);
       const text = matched.get(id);
+      const passages = scored(id);
       const groups =
         world.upgraded && canon?.kind === "person"
           ? [...world.memberships(canon)]
@@ -746,6 +801,7 @@ export function retrieve(
         score,
         ...(text ? { matched: text } : {}),
         ...(reached.has(id) ? { reached: [...reached.get(id)!] } : {}),
+        ...(passages.length ? { passages } : {}),
         history: (canon?.history ?? [])
           .filter((line) => heardOf(id, line))
           .sort((a, b) => b.date.localeCompare(a.date)),
