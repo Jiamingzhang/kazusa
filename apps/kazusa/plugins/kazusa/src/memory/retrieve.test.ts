@@ -329,6 +329,55 @@ describe("retrieve", () => {
   });
 });
 
+describe("typo tolerant search", () => {
+  it("finds a name typed together, apart or misspelled, exact matches first", () => {
+    index.world();
+    index.personal("kazusa");
+    const pages = (text: string) =>
+      index.search("kazusa", text).map((hit) => hit.pageId);
+    for (const typed of ["cathpalug", "Cath Palug", "Cath Paulg"])
+      expect(pages(typed)).toContain("past_and_present");
+    // The word as typed is still searched: an exact match beats a typo one.
+    const spelled = index.spell("have you seen cathpalug?");
+    expect(spelled.words.map((word) => word.word)).toEqual([
+      "seen",
+      "cathpalug",
+    ]);
+    expect(spelled.words[1].alternatives).toContainEqual({
+      match: '"cath palug"',
+      typos: 1,
+    });
+  });
+
+  it("counts a word matched through another spelling as that word", () => {
+    index.world();
+    index.personal("kazusa");
+    const words = index.wordsMatched("kazusa", "cathpalug is back", [
+      "past_and_present",
+    ]);
+    expect(words.get("past_and_present")).toBe(2);
+  });
+
+  it("knows a word from the moment a page has it, and forgets it when gone", () => {
+    const meant = () =>
+      index.spell("zephyrina").words[0].alternatives.map(({ match }) => match);
+    index.world();
+    expect(meant()).not.toContain('"zephyrine"');
+    write(
+      "world/concepts/zephyrine.md",
+      "---\nsummary: A wind.\nknown: { everyone: knows }\n---\n# Zephyrine\n\nThe zephyrine blows in spring.\n",
+    );
+    index.world();
+    expect(meant()).toContain('"zephyrine"');
+    write(
+      "world/concepts/zephyrine.md",
+      "---\nsummary: A wind.\nknown: { everyone: knows }\n---\n# Spring Wind\n\nIt blows in spring.\n",
+    );
+    index.world();
+    expect(meant()).not.toContain('"zephyrine"');
+  });
+});
+
 describe("brainRequest", () => {
   const prompt =
     "Incoming chats:\n- [Natsu Yutori `natsu` Fri 2026-10-30 16:00] (chat:direct:natsu): hi\n- [Sensei `user:sensei` Fri 2026-10-30 16:01] (chat:direct:user:sensei): hello";
