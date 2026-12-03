@@ -41,13 +41,81 @@ export interface SkillText {
 
 const SECTION = /^## +(.+?) *$/;
 
-/** `## name` sections of a skill body, each trimmed. */
+/** A line that starts a block of its own: never joined to the one above. */
+const BLOCK = /^\s*(?:[-*+] |\d+[.)] |#|>|\||<|```|~~~)/;
+/** A fence line: its marker run, then the rest of the line. */
+const FENCE_MARK = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+/** A line indented as code. */
+const INDENTED = /^(?: {4}|\t)/;
+/** A line that is only a placeholder, filled with lines of its own. */
+const SLOT = /^\s*\{\w+\}\s*$/;
+
+/**
+ * Text as Markdown reads it: a line break inside a paragraph (or a wrapped list
+ * item) is a space, so how a formatter wraps a skill never changes what a
+ * character reads. Blank lines, list items, headings, quotes, tables, code and
+ * a line that is only a `{placeholder}` stay as written, and so does a line
+ * ending in a hard break (two spaces or `\\`).
+ */
+export function unwrapLines(text: string): string {
+  const out: string[] = [];
+  /** The open fence (CommonMark: its marker and length), if any. */
+  let fence: { readonly char: string; readonly length: number } | undefined;
+  /** Whether the last line kept is code, never joined to. */
+  let literal = false;
+  for (const line of text.split("\n")) {
+    const marker = FENCE_MARK.exec(line);
+    if (fence) {
+      const closes =
+        marker?.[1][0] === fence.char &&
+        marker[1].length >= fence.length &&
+        !marker[2].trim();
+      if (closes) fence = undefined;
+      out.push(line);
+      literal = true;
+      continue;
+    }
+    if (marker) {
+      fence = { char: marker[1][0], length: marker[1].length };
+      out.push(line);
+      literal = true;
+      continue;
+    }
+    const above = out.at(-1);
+    // Indented code: four spaces or a tab, after a blank line or more code.
+    if (
+      INDENTED.test(line) &&
+      (above === undefined || above.trim() === "" || literal)
+    ) {
+      out.push(line);
+      literal = true;
+      continue;
+    }
+    const joins =
+      !literal &&
+      above !== undefined &&
+      above.trim() !== "" &&
+      line.trim() !== "" &&
+      !BLOCK.test(line) &&
+      !SLOT.test(line) &&
+      !SLOT.test(above) &&
+      !/^\s*(?:#|\|)/.test(above) &&
+      !/(?: {2}|\\)$/.test(above);
+    if (joins) out[out.length - 1] = `${above.trimEnd()} ${line.trimStart()}`;
+    else out.push(line);
+    literal = literal && line.trim() === "";
+  }
+  return out.join("\n");
+}
+
+/** `## name` sections of a skill body, each trimmed and unwrapped. */
 export function skillSections(body: string): Map<string, string> {
   const sections = new Map<string, string>();
   let name: string | undefined;
   let lines: string[] = [];
   const close = (): void => {
-    if (name !== undefined) sections.set(name, lines.join("\n").trim());
+    if (name !== undefined)
+      sections.set(name, unwrapLines(lines.join("\n").trim()));
   };
   for (const line of body.split(/\r?\n/)) {
     const heading = SECTION.exec(line);
@@ -102,7 +170,7 @@ export function createSkillText(
       body: (skill: string, context?: SkillResolutionContext): string => {
         for (const root of loader.getCandidateRoots(context)) {
           const read = readSkillFile(path.join(root, skill, "SKILL.md"));
-          if (read) return read.document.body.trim();
+          if (read) return unwrapLines(read.document.body.trim());
         }
         throw new Error(`No skill named ${skill}`);
       },

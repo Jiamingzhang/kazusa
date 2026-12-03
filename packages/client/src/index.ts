@@ -163,18 +163,23 @@ export const SendPayloadSchema = z
     /** Absent: speech. Actions are kept only in huddles (face to face). */
     type: z.enum(["speech", "action"]).optional(),
     /**
-     * With `members`: say it face to face to people where you are, as `talk`
-     * turns to them: you walk over to their conversation, split a side one off
-     * your own, or they join yours. Refused when they are in two at once.
+     * Say it face to face where you are, as a character's `speak` does: with
+     * `members`, you join the conversation they are in or they join yours (in
+     * two conversations, the first named; the rest don't hear it); without,
+     * your own conversation, or a new one with only you in it.
      */
     aloud: z.boolean().optional(),
     sessionKey: z.string().optional(),
     members: z.array(z.string()).optional(),
     title: z.string().nullable().optional(),
   })
-  .refine((data) => Boolean(data.sessionKey) || Boolean(data.members?.length), {
-    message: "Must provide either sessionKey or members.",
-  });
+  .refine(
+    (data) =>
+      Boolean(data.sessionKey) ||
+      Boolean(data.members?.length) ||
+      data.aloud === true,
+    { message: "Must provide sessionKey, members, or aloud." },
+  );
 export type SendPayload = z.infer<typeof SendPayloadSchema>;
 
 export const SendResponseSchema = z.object({
