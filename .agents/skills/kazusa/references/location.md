@@ -2,8 +2,8 @@
 
 Status (2026-10-28): implemented and unit-tested; not yet run live. This is the
 current design. §6 is the decision log of how it got here, and §7 reviews it
-against our principles. Designed in the order set by the kazusa skill §0:
-simulation, then player, then prompt.
+against our principles. Designed in the order set by the kazusa skill's design
+method: simulation, then player, then prompt.
 
 Goal: characters (the one the person plays among them) live on one abstract map,
 so meetups are real (both people have to get there), commutes take time and can
@@ -26,12 +26,12 @@ and everything else is evidence for them:
    `notice` (do you notice them?). Getting in is not judged: arriving brings a
    character to the door, and whether it opens is theirs to play out from the
    place's description, like the rest of the activity.
-5. **Huddles**: face-to-face conversations, formed by turning to people (`talk`,
-   see [conversations](conversations.md)).
+5. **Huddles**: face-to-face conversations, formed by turning to people
+   (`speak`, see [conversations](conversations.md)).
 
 The character-facing surface was two tool parameters (`where` on `start_task`,
 `aloud` on `send_message`); starting a conversation in person is now its own
-tool, `talk` (2026-11-05). Nothing is refused by rule: the only errors are
+tool, `speak` (2026-11-05). Nothing is refused by rule: the only errors are
 malformed calls (and an activity too short for the walk to it), and anything
 that depends on circumstances is either judged (noticing) or played out by the
 character from the description (getting in). A frontmatter flag is never added
@@ -105,13 +105,13 @@ deferred (§5).
   `airi-kurimura` and Natsu `natsu-yutori`, talking (chat:huddle:…) here.",
   "Kazusa `kazusa-kyouyama` comes in.", "On your way through Rose Courtyard, you
   notice …", "Kazusa `kazusa-kyouyama` leaves, heading toward School."
-- **Arrival check-ins** carry "You've arrived at …. You came here for "…",
-  planning about 45 min. Carry on with it, or change your mind."
-- **Skills.** `kazusa-tools` describes the `where` field. `task-lifecycle` and
-  `task-interrupt` explain travel duration and how stopping mid-trip works. The
-  `in-person` skill, added last only when the character is in a huddle or has
-  noticed someone here, explains huddles, offers speaking aloud and texting as
-  equal choices (a convention hall is a fine place to text "where are you?"),
+- **Arrivals** are said instead of the check-in: "You've arrived at …, with
+  about 45 min planned here." The activity itself shows under Current activity,
+  so it isn't repeated, and nothing was meant to be wrapped up.
+- **Skills.** `kazusa-tools` describes the `where` field; the result of
+  `start_task` says how long the way takes and when they arrive. The tools
+  (`speak`, `send_message`) explain huddles, offers speaking aloud and texting
+  as equal choices (a convention hall is a fine place to text "where are you?"),
   gestures in asterisks that change nothing by themselves, and the `face` a line
   can carry ([messaging](messaging.md), Faces).
 
@@ -216,37 +216,38 @@ source go into journal payloads, never into the character's text.
 ### 4.6 Huddles (Messaging)
 
 A conversation kind, `huddle` (`chat:huddle:<id>`, with a `placeId`).
-`talk({ members })` turns to people at the speaker's place (Messaging asks
+`speak({ to })` turns to people at the speaker's place (Messaging asks
 Location's `placeOf`), one person's move at a time: to people in another huddle
-the speaker walks over to it, to some of their own a side conversation splits
-off, and people in none join the speaker's or start one; huddles never merge
-(older merged ones keep `mergedInto`, so replies to an old address land in the
-new one). See [conversations](conversations.md). Speaking into a huddle's
-address at its place walks over to it, leaving the speaker's other one. Location
-calls `leavePlace` on every move, which posts the leave line to those still in
-it; moving to another huddle posts `*moves to another conversation*`. A huddle
+the speaker walks over to it (to the first named, in two: the rest don't hear),
+to some of their own it is said there, and people in none join the speaker's or
+start one; huddles never merge or split (older merged ones keep `mergedInto`, so
+replies to an old address land in the new one). See
+[conversations](conversations.md). Speaking into a huddle's address at its place
+walks over to it, leaving the speaker's other one. Location calls `leavePlace`
+on every move, which posts the leave line to those still in it; moving to
+another huddle posts `*moves to another conversation*`. A huddle someone leaves
 needs two: when one is left it dissolves, and they have already heard the other
-go. Same frozen-audience rule as all chats; `manage_chat` only `leave`s a huddle
-(stepping back while staying at the place). Group chats announce their
-membership changes the same way: each `manage_chat` change posts a line in the
-actor's voice, heard by those going before they go and by those coming once they
-are in.
+go. One started alone (`speak` naming nobody, thinking aloud) holds just its
+speaker until someone joins. Same frozen-audience rule as all chats;
+`manage_chat` only `leave`s a huddle (stepping back while staying at the place).
+Group chats announce their membership changes the same way: each `manage_chat`
+change posts a line in the actor's voice, heard by those going before they go
+and by those coming once they are in.
 
 ### 4.7 Module boundaries and read models
 
 - **Location** (`src/location/`): map, positions, knowledge, judgments,
-  sightings, `where`, `placeOf`, `settle`, `confirm`, `whereabouts`,
-  `inCompany`, operator RPC `location.place`, `POST /kazusa/move` (the character
-  the person plays), `GET /kazusa/places`, `GET /kazusa/locations`.
+  sightings, `where`, `placeOf`, `settle`, `confirm`, `whereabouts`, operator
+  RPC `location.place`, `POST /kazusa/move` (the character the person plays),
+  `GET /kazusa/places`, `GET /kazusa/locations`.
 - **Taskman** knows no places: extensions `prepare` (validate, maybe
   `checkInAt`) and `commit(task)` against the final lease; one wake per
   character.
 - **Perception** knows no places: future stimuli are held; `foreseen` ones are
   confirmed by their producer; `:tasks` observations render as "Seen around
-  you"; `onDeadline` may add a line to a check-in.
+  you"; an arrival (`settle`) is said in place of the check-in.
 - **Messaging** owns huddles; it asks Location only where people stand.
-- **Context engine** renders `whereabouts` verbatim and adds `in-person` when
-  `inCompany`.
+- **Context engine** renders `whereabouts` verbatim.
 
 ## 5. Deferred and open
 
@@ -266,11 +267,11 @@ are in.
   there (`POST /kazusa/move`, the same `place()` as the operator's
   `location.place`): those there may notice them come in, and leaving takes them
   out of their huddles. Speaking aloud (`/kazusa/send` with `aloud`) then turns
-  to the people addressed the way `talk` does. Walking (a trip without a lease,
+  to the people addressed the way `speak` does. Walking (a trip without a lease,
   settled by a timer or the next request) is still open.
 - **Walking together**: sharing a trip and talking on the way.
-- **Client** (Phase 5): place tree, in-transit, place inspector, huddle threads,
-  map renderer, Player lens, an SSE `location` event, and the `location.noticed`
+- **Client**: place tree, in-transit, place inspector, huddle threads, map
+  renderer, Player lens, an SSE `location` event, and the `location.noticed`
   journal kind in the client schema.
 - **Near misses** for the observer (left two minutes before the other came) were
   dropped from the build; the journal holds enough to derive them in the client.

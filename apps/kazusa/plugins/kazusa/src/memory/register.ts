@@ -495,7 +495,7 @@ export function registerMemory(
   }
   /**
    * The query texts a turn embeds, in one request: each concern's words alone,
-   * for the wiki and the chats (chat-context-migration.md §7); then `more`.
+   * for the wiki and the chats (memory.md §7.2); then `more`.
    */
   const queryTexts = (
     concerns: ReturnType<typeof searchConcerns>,
@@ -738,7 +738,7 @@ export function registerMemory(
         },
       );
       embedInBackground(request.agentId);
-      // What bears on the moment, not everything they know of each (§6).
+      // What bears on the moment, not everything they know of each.
       const { text: onYourMind, ids } = renderOnYourMind(entities, {
         maxTokens: options?.maxTokens ?? config.maxTokens,
         estimate,
@@ -893,7 +893,7 @@ export function registerMemory(
       const agentId = toolAgent(context);
       const { query } = z.object({ query: z.string().min(1) }).parse(input);
       // The same recall as what comes to mind by itself, cued by what they
-      // chose to look for (§6): one embedding for the wiki and the chats, a
+      // chose to look for: one embedding for the wiki and the chats, a
       // timed-out one not asked again; no fading, as they can scroll back.
       const request = { agentId, stimulus: query, now: deps.clock.time() };
       const embedded = await queryVectors([query]);

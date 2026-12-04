@@ -9,7 +9,6 @@
 5. Frontmatter and structured-data rules
 6. The world journal
 7. Capability matrix
-8. Backend work, in priority order
 
 ---
 
@@ -103,7 +102,7 @@ an ordinary call: mock `next/cache`.
 
 | Route                                                                   | Notes for this client                             |
 | ----------------------------------------------------------------------- | ------------------------------------------------- |
-| `GET /kazusa/agents`                                                    | **Replaced** by `/kazusa/characters` in Phase 1   |
+| `GET /kazusa/agents`                                                    | Use `/kazusa/characters` instead                  |
 | `GET /kazusa/chats`                                                     | Player's chats ("Mine")                           |
 | `GET /kazusa/messages`                                                  | Player-audience history                           |
 | `POST /kazusa/send`, `POST /kazusa/chats/manage`, `POST /kazusa/typing` | Unchanged                                         |
@@ -466,16 +465,3 @@ projection provides them, or implement a second client storage layer for them.
 | `relationships`, `attention` | Schema only / drafted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | See the roadmap                                                                                                  |
 
 Until a domain is live, its panels show an honest unavailable state (D10).
-
-## 8. Initial backend implementation sequence (historical)
-
-1. `/kazusa/world` + `POST /kazusa/clock` + SSE `clock`. Smallest change,
-   unblocks the top bar.
-2. Shared `readFrontmatter` + `/kazusa/characters` + `/kazusa/character`,
-   replacing `/kazusa/agents` atomically.
-3. Perception brain-state exposure + SSE `status`.
-4. `src/timeline/http.ts` with structured history and SSE `journal` producers.
-   The retained-journal extension and histogram route remain proposed (§6).
-5. `/kazusa/observe/*` + `observed` envelopes on the shared SSE connection.
-6. `shared/wiki/world.md` and the place `parent` frontmatter, then
-   `/kazusa/places` for the World tree.

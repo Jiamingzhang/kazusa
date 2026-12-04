@@ -2,9 +2,10 @@
 
 Status (2026-11-05): built and unit-tested (`messaging/floor.ts`,
 `messaging/composing.ts`, Messaging's `play`, `Perception.judgeSpeech`); not yet
-run live. Designed in the order set by the kazusa skill §0: simulation, then
-player, then prompt. Builds on huddles ([location](location.md) §4.6) and paced
-speech ([messaging](messaging.md), [perception](perception.md) §12.4).
+run live. Designed in the order set by the kazusa skill's design method:
+simulation, then player, then prompt. Builds on huddles ([location](location.md)
+§4.6) and paced speech ([messaging](messaging.md), [perception](perception.md)
+§12.4).
 
 Goal: a huddle sounds like people talking. Usually one at a time; in a heated
 moment, over each other, because someone chose to.
@@ -85,7 +86,7 @@ whether something heard makes their own speech moot or worth stopping for
 | You drop what you were going to say when someone says it first.               | Lines heard while waiting are stimuli; `STEER` drops your unsaid lines and you think again.                             |
 | Impatience grows: you hold back, then can't any more.                         | Every line heard while waiting is a chance to `STEER`; the new line is judged again and may now `CUT_IN`.               |
 | Gestures, nods and eating don't take the floor.                               | Action bubbles never wait for the floor.                                                                                |
-| Big groups split into side conversations.                                     | `talk` with some of your own conversation ([conversations](conversations.md)).                                          |
+| Big groups thin out as people walk over to others or step back.               | `speak` to someone elsewhere, `manage_chat` `leave` ([conversations](conversations.md)).                                |
 
 ## 3. Player: what is fun, and where it surfaces
 
@@ -184,10 +185,9 @@ the line unheard, as before.
 waiting to say, at once and over whoever is talking, before they go: a goodbye
 sent with the `start_task` that moves them was otherwise lost behind the floor
 (`leavePlace` hurries their speeches and waits for them). A send to a huddle the
-speaker has already left fails as it did. Huddles no longer merge
-([conversations](conversations.md)), and someone saying a line or waiting for
-the floor can't be turned into a side conversation: they are talking to the
-group.
+speaker has already left fails. Huddles never merge
+([conversations](conversations.md)), and nobody is turned into a side
+conversation: naming people in your own conversation talks to them there.
 
 **Who skips the floor:** players (real-time typing, always heard at once), the
 system agent (sends at once, outside the world's time) and recovered plans. Text
@@ -296,12 +296,12 @@ talk cuts in often, the rubric is wrong, and the table is back to today.
 
 - **Huddles change one person's move at a time, and never merge** (2026-11-05).
   Turning to one person merged both conversations, and the busiest live huddles
-  reached 17 and 12 people, which no floor can make conversational. `talk` now
-  walks you over to another conversation, splits a side conversation off your
-  own when you turn to some of it (the rest see `*turns to talk with …*`), and
-  calls in people talking with nobody; `manage_chat` `leave` steps back in
-  place. A split is several individual moves, so it needs no group decision, and
-  anyone moved can turn back.
+  reached 17 and 12 people, which no floor can make conversational. `speak` now
+  walks you over to another conversation and calls in people talking with
+  nobody; `manage_chat` `leave` steps back in place. Side conversations (turning
+  to some of your own) were dropped 2026-12-03: Gemma 4 named some of its group
+  on most lines, and groups broke into side conversations, then lone talkers
+  each addressing the other. Naming people in your own now talks to them there.
 
 - **Pace is judged, and characters are measured by script** (2026-11-05, after
   review). One fixed words-per-minute made everyone talk alike and counted a
@@ -331,4 +331,4 @@ talk cuts in often, the rubric is wrong, and the table is back to today.
 - **No thinking delay.** Model latency already exceeds human turn gaps; delay
   would only make replies staler.
 - **No speaking cap.** Speech is said in real time, and its cost is the point.
-  Typing is uncapped too, since thinking no longer counts as typing.
+  Typing is uncapped too, since thinking does not count as typing.

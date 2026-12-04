@@ -108,7 +108,7 @@ means the turn ran, so its stimuli become processed; missing means they return
 to pending. Only without that check does it quarantine (`stopped`); see §8.6 for
 the other ways a character comes to be stopped and how it ends. A restart
 tombstone on `:brain` is cleared by the brain channel, which then retries the
-handoff once (SKILL §3.4).
+handoff once (implementation.md §3.4).
 
 - [Webhook and SDK helpers](https://docs.openclaw.ai/plugins/sdk-subpaths)
 - [Inbound debounce](https://docs.openclaw.ai/plugins/sdk-channel-inbound)
@@ -571,9 +571,8 @@ Taskman keeps every onstage lease end in one in-process schedule and arms a
 single timer for the soonest (`taskman/wakes.ts`). When it fires, the deadline
 goes straight to `perception.deadline(agentId, note)` in the background, so it
 arrives on time even while `:brain` is thinking, and Jev can steer the turn.
-Wakes used to be isolated OpenClaw cron runs. `before_agent_reply` still claims
-any cron run for a character silently, without a check-in, until
-`cron_reconciled` removes a world's leftover `Wake <id>` jobs.
+`before_agent_reply` claims any cron run for a character silently, without a
+check-in, and `cron_reconciled` removes stray `Wake <id>` jobs.
 
 ### 8.3 The Cognitive Attention Gate & Attention Floor
 
@@ -796,9 +795,8 @@ Default WebChat is a development bridge, not the production UI. Its hook only
 notifies the selected session owner; it does not provide human group fan-out or
 guarantee a simulation-timestamped ledger commit before attention. A different
 frontend using the same native `chat.send` RPC retains those backend semantics.
-See
-[messaging](messaging.md#production-human-conversations-required-not-implemented)
-for the required conversation-level production ingress and persistence caveat.
+See [messaging](messaging.md#human-conversations-and-the-custom-client) for the
+required conversation-level production ingress and persistence caveat.
 Perception remains responsible only for attention; chat producers own writes.
 
 When a development input arrives on `agent:<id>:chat:direct:user:<userId>`:
