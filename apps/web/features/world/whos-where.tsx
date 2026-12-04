@@ -21,7 +21,7 @@ import { PLACE_PREFIX, useWorldNow, worldParsers } from "./world-state";
 import { conversationParsers } from "../chats/open";
 import { askToShowOnMap } from "./map/show-on-map";
 import { PlacePeople } from "./place-people";
-import { rankRooms, type Talk, useTalks } from "./talks";
+import { rankRooms, type Talk, together, useTalks } from "./talks";
 
 const SHOWS = ["all", "talking", "favorites"] as const;
 type Show = (typeof SHOWS)[number];
@@ -50,6 +50,7 @@ export function WhosWhere({ onNavigated }: { onNavigated?: () => void }) {
     "world.show": parseAsStringLiteral(SHOWS),
     "world.talk": conversationParsers["world.talk"],
     "world.as": conversationParsers["world.as"],
+    "world.watch": conversationParsers["world.watch"],
   });
   const show: Show = params["world.show"] ?? "all";
   const [query, setQuery] = useState("");
@@ -60,7 +61,12 @@ export function WhosWhere({ onNavigated }: { onNavigated?: () => void }) {
   const { byId } = useCharacters();
   const [selection, select] = useSelection();
   const selectedId = selection?.kind === "character" ? selection.id : null;
-  const talkCount = [...talks.values()].reduce((n, list) => n + list.length, 0);
+  // Someone thinking aloud shows in their place, but isn't a talk to count,
+  // filter by or lead with.
+  const talkCount = [...talks.values()].reduce(
+    (n, list) => n + list.filter(together).length,
+    0,
+  );
   const talking = show === "talking";
   const favorite = new Set(useWatchlist());
   const favorites = show === "favorites";
@@ -92,7 +98,7 @@ export function WhosWhere({ onNavigated }: { onNavigated?: () => void }) {
         placeId: room.placeId,
         title: room.label,
         here: room.placeId === player.placeId,
-        talks: here,
+        talks: talking ? here.filter(together) : here,
         people: room.members.filter(
           (c) =>
             inKept.has(c.id) ||
@@ -104,7 +110,7 @@ export function WhosWhere({ onNavigated }: { onNavigated?: () => void }) {
   // Where you are and where people talk lead; then those on their way, who
   // are going somewhere; then places where people only stand.
   const lively = (p: Place) =>
-    p.here || (talks.get(p.placeId ?? "")?.length ?? 0) > 0;
+    p.here || (talks.get(p.placeId ?? "") ?? []).some(together);
   const places: Place[] = [
     ...ranked.filter(lively),
     ...(talking
@@ -130,7 +136,7 @@ export function WhosWhere({ onNavigated }: { onNavigated?: () => void }) {
             people: unplaced.filter(keepPerson),
           },
         ]),
-  ].filter((p) => (talking ? p.talks.length > 0 : p.people.length > 0));
+  ].filter((p) => (talking ? p.talks.some(together) : p.people.length > 0));
 
   const pick = (c: CharacterSummary) => {
     void select({ kind: "character", id: c.id });
@@ -142,6 +148,7 @@ export function WhosWhere({ onNavigated }: { onNavigated?: () => void }) {
       "world.in": `${PLACE_PREFIX}${placeId}`,
       "world.talk": null,
       "world.as": null,
+      "world.watch": null,
     });
     askToShowOnMap();
   };

@@ -3,19 +3,23 @@
 import type { CharacterSummary } from "@kazusa/client";
 import { StarIcon, UsersIcon, XIcon } from "lucide-react";
 import { useQueryStates } from "nuqs";
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { useCharacters } from "@/hooks/use-characters";
 import { usePageName } from "@/hooks/use-wiki";
 import { groupByNearest, matchesQuery } from "@/lib/state/grouping";
 import { useWatchlist } from "@/lib/state/preferences-store";
 import { AvatarStack } from "@/ui/avatar";
 import { IconButton } from "@/ui/button";
+import { cx } from "@/ui/cx";
 import { SearchInput } from "@/ui/input";
 import { ListPane, ListPaneScroll, ListRow, ListRows } from "@/ui/list";
 import { Note } from "@/ui/note";
 import { CharacterAvatar } from "../characters/character-avatar";
 import { ClubGroupItem } from "../characters/club-group-item";
 import { timelineFilterParsers } from "./search-params";
+
+/** Groups drawn at once when the sidebar opens; the rest follow. */
+const FIRST_GROUPS = 12;
 
 /**
  * Who to follow in the Timeline: grouped by their clubs & circles with the same
@@ -47,6 +51,11 @@ export function TimelineSidebar({ onNavigated }: { onNavigated?: () => void }) {
     );
     return groupByNearest(found, pageName);
   }, [characters, pageName, q]);
+  // A screenful of groups first, the rest in the background.
+  const firstGroups = useMemo(() => groups.slice(0, FIRST_GROUPS), [groups]);
+  const shownGroups = useDeferredValue(groups, firstGroups);
+  // Results for an older search, while the new ones render: not to be picked.
+  const stale = useDeferredValue(q) !== q;
 
   const activeGroup = useMemo(() => {
     if (!actors.length) return null;
@@ -238,11 +247,15 @@ export function TimelineSidebar({ onNavigated }: { onNavigated?: () => void }) {
             ) : null}
 
             <div
-              className="flex flex-col gap-1.5"
+              className={cx(
+                "flex flex-col gap-1.5",
+                stale && "pointer-events-none opacity-60",
+              )}
               role="list"
               aria-label="Clubs and groups"
+              aria-busy={stale}
             >
-              {groups.map((group) => {
+              {shownGroups.map((group) => {
                 const selectedInGroup = group.members.filter((m) =>
                   actorSet.has(m.id),
                 ).length;
