@@ -8,14 +8,23 @@ import type { PlaceIndex } from "./places";
  * circles, and the area is one circle in the area around it. Keeping every area
  * inside its circle means regions never cross, whatever the graph looks like.
  *
- * A coordinate is where a place starts: it moves only as far as it must to stop
- * overlapping a neighbour, so real geography survives and a layout someone
- * arranged, which is already clear of overlaps, comes back exactly.
+ * A coordinate is where a place is: nothing moves it but whoever set it, so
+ * moving one place never pushes another, and islands may overlap if that's
+ * where they were put. Only places stacked on the very same spot are spread.
  *
  * Places with no coordinate are solved around the others by stress minimization,
  * so drawn distance follows travel time, the only distance they have. SGD (Zheng,
  * Pawar & Goodman 2018) with a seeded shuffle: the same map comes out the same.
  */
+
+/**
+ * A record's own value for `key`: place ids are free text, and `constructor`
+ * read from a plain object would be a function.
+ */
+export const own = <T>(
+  record: Readonly<Record<string, T>>,
+  key: string,
+): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
 
 /** Drawing units per map unit: a map 1 wide fits hundreds of places. */
 export const MAP_SCALE = 10000;
@@ -322,16 +331,10 @@ function alignLongSide(items: readonly Item[]): void {
   }
 }
 
-/**
- * @param coordinates Where places start, in map units; usually from their
- *   pages.
- * @param held A place being moved: it and the areas around it stay put, and
- *   everything else makes room.
- */
+/** @param coordinates Where places are, in map units; usually from their pages. */
 export function computeMapGeometry(
   index: PlaceIndex,
   coordinates: Readonly<Record<string, Point>>,
-  held?: string,
 ): MapGeometry {
   const edges = collectEdges(index.places);
   const roots = topLevel(index);
@@ -361,9 +364,6 @@ export function computeMapGeometry(
     }
     return chain;
   };
-  const heldChain = new Set(
-    held !== undefined && parentOf.has(held) ? chainOf(held) : [],
-  );
 
   // An area with no coordinate of its own sits amid the places inside it.
   const known = new Map<string, Point>();
@@ -374,9 +374,9 @@ export function computeMapGeometry(
       const at = known.get(child);
       if (at) inside.push(at);
     }
-    const own = coordinates[id];
-    if (own) {
-      known.set(id, own);
+    const set = own(coordinates, id);
+    if (set) {
+      known.set(id, set);
     } else if (inside.length > 0) {
       known.set(id, {
         x: inside.reduce((sum, at) => sum + at.x, 0) / inside.length,
@@ -493,11 +493,19 @@ export function computeMapGeometry(
         alignLongSide(items);
       }
     }
-    // From here coordinates give way too; only the centre and what's held stay.
-    const settling = items.map((item) => ({
-      ...item,
-      pinned: item.id === frame || heldChain.has(item.id),
-    }));
+    // What has a coordinate stays; of places saved on one spot, the first.
+    // An area placed amid its places (no coordinate of its own) stays too, but
+    // claims no spot, so it never unpins one of them.
+    const spots = new Set<string>();
+    const settling = items.map((item) => {
+      if (item.id === frame || !item.pinned)
+        return { ...item, pinned: item.id === frame };
+      if (!own(coordinates, item.id)) return item;
+      const spot = `${Math.round(item.x)},${Math.round(item.y)}`;
+      const first = !spots.has(spot);
+      spots.add(spot);
+      return { ...item, pinned: first };
+    });
     separate(settling);
 
     let radius = PLACE_RADIUS;
@@ -518,7 +526,7 @@ export function computeMapGeometry(
     depth: number,
     origin: Point,
   ) => {
-    const here = local[id] ?? { x: 0, y: 0 };
+    const here = own(local, id) ?? { x: 0, y: 0 };
     const x = origin.x + here.x;
     const y = origin.y + here.y;
     const children = inFrame(id);
@@ -540,7 +548,10 @@ export function computeMapGeometry(
   return { nodes, order, coordinates: solved, edges };
 }
 
-/** Moves a place by a distance in map units, and everything inside it along. */
+/**
+ * Where a place and everything inside it go when it moves by a distance in map
+ * units: those places only.
+ */
 export function shiftPlace(
   geometry: MapGeometry,
   coordinates: Readonly<Record<string, Point>>,
@@ -548,7 +559,7 @@ export function shiftPlace(
   dx: number,
   dy: number,
 ): Record<string, Point> {
-  const next = { ...coordinates };
+  const next: Record<string, Point> = {};
   const within = new Set([id]);
   // `order` has parents first, so one pass finds every descendant.
   for (const other of geometry.order) {
@@ -556,7 +567,7 @@ export function shiftPlace(
     if (parent !== undefined && within.has(parent)) within.add(other);
   }
   for (const other of within) {
-    const at = next[other];
+    const at = own(coordinates, other);
     if (at) next[other] = { x: at.x + dx, y: at.y + dy };
   }
   return next;
@@ -589,7 +600,7 @@ export function positionsToSave({
   const { nodes, order, coordinates } = geometry;
   const frames = new Set<string | undefined>();
   for (const id of order) {
-    if (!differs(coordinates[id], before[id])) continue;
+    if (!differs(coordinates[id], own(before, id))) continue;
     for (
       let at: string | undefined = id;
       at !== undefined;
@@ -598,16 +609,75 @@ export function positionsToSave({
       frames.add(nodes.get(at)?.parent);
     }
   }
-  const round = (value: number) => Math.round(value * 10000) / 10000;
+
   const save: Record<string, Point> = {};
   for (const id of order) {
     if (!frames.has(nodes.get(id)?.parent)) continue;
     const at = coordinates[id];
-    if (at && differs(at, stored[id])) {
-      save[id] = { x: round(at.x), y: round(at.y) };
+    if (at && differs(at, own(stored, id))) {
+      save[id] = { x: roundToMap(at.x), y: roundToMap(at.y) };
     }
   }
   return save;
+}
+
+/**
+ * The nearest spot to `at` where a new place fits inside `parent` (or at the
+ * top of the map) without touching anything there, so adding it moves nothing
+ * else: an overlap would push its neighbours, and they theirs. `at` itself when
+ * nowhere close is free. In drawing units.
+ */
+export function freeSpot(
+  geometry: MapGeometry,
+  parent: string | undefined,
+  at: Point,
+): Point {
+  const size = PLACE_RADIUS;
+  const frame = parent === undefined ? undefined : geometry.nodes.get(parent);
+  const others = [...geometry.nodes.values()].filter(
+    (node) => node.parent === parent,
+  );
+  // An area's own open space sits at its centre.
+  const blocked = [
+    ...others.map(({ x, y, radius }) => ({ x, y, radius })),
+    ...(frame ? [{ x: frame.x, y: frame.y, radius: PLACE_RADIUS }] : []),
+  ];
+  const room = frame ? frame.radius - AREA_PADDING - size : Infinity;
+  const fits = (x: number, y: number, inArea = true) =>
+    (!frame || !inArea || Math.hypot(x - frame.x, y - frame.y) <= room) &&
+    blocked.every(
+      (other) =>
+        Math.hypot(x - other.x, y - other.y) >=
+        other.radius + size + SIBLING_GAP,
+    );
+  if (fits(at.x, at.y)) return at;
+  const step = size / 3;
+  const search = (inArea: boolean) => {
+    for (let ring = 1; ring <= 60; ring += 1) {
+      const r = ring * step;
+      const count = Math.max(8, Math.ceil((2 * Math.PI * r) / step));
+      for (let k = 0; k < count; k += 1) {
+        const angle = (k / count) * Math.PI * 2;
+        const x = at.x + Math.cos(angle) * r;
+        const y = at.y + Math.sin(angle) * r;
+        if (fits(x, y, inArea)) return { x, y };
+      }
+    }
+    return undefined;
+  };
+  // Inside the area as it is; else just clear of the rest, and it grows.
+  return search(true) ?? search(false) ?? at;
+}
+
+/** A map coordinate rounded to about a drawing unit: finer than anyone sees. */
+export const roundToMap = (value: number) => Math.round(value * 10000) / 10000;
+
+/** Where each place's page says it is, for those that say. */
+export function coordinatesOf(index: PlaceIndex): Record<string, Point> {
+  const at: Record<string, Point> = {};
+  for (const place of index.places)
+    if (place.map) at[place.id] = { x: place.map.x, y: place.map.y };
+  return at;
 }
 
 /** The whole map's bounds, for fitting it to a screen. */
