@@ -1,7 +1,7 @@
 // Logs every request this process sends to a model API, exactly as sent.
 //
 // Load it into the Gateway with Node's --import, e.g.
-//   NODE_OPTIONS="--import ./scripts/llm-capture.mjs" npm run dev
+//   NODE_OPTIONS="--import ./tools/quality/capture/llm-capture.mjs" npm run dev
 // Each request becomes one JSON line in KAZUSA_LLM_LOG
 // (default: apps/kazusa/world/.state/logs/llm-requests.jsonl):
 //   { at, method, url, body }   (body parsed when it is JSON)
@@ -14,7 +14,10 @@ import diagnostics from "node:diagnostics_channel";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../..",
+);
 const LOG =
   process.env.KAZUSA_LLM_LOG ??
   path.join(ROOT, "apps/kazusa/world/.state/logs/llm-requests.jsonl");
